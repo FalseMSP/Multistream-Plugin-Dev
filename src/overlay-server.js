@@ -488,31 +488,17 @@ function _buildPollHtml() {
 </html>`;
 }
 
-// ── Overlay HTML shell ────────────────────────────────────────────────────
+// ── Shared section stylesheet ─────────────────────────────────────────────
+// Single source of truth for the CSS that section render functions rely on
+// (.entry*, .platform-dot, .msg*, header/card chrome, CSS vars).
+// Used by BOTH the /overlay mosaic page and buildStandaloneSectionPage() so
+// a section renders identically everywhere.
+//
+// FIX: the standalone page previously shipped without the .entry*/.msg*/
+// .platform-dot rules — the /gd-queue OBS browser source rendered as
+// unstyled text. Any new shared rule (e.g. .entry-name) belongs HERE.
 
-function _buildHtml() {
-  const ordered = [..._sections.entries()]
-    .sort(([, a], [, b]) => a.order - b.order);
-
-  const sectionMeta = ordered.map(([id, s]) => ({
-    id,
-    title:  s.title,
-    icon:   s.icon,
-    render: s.render,
-  }));
-
-  const initialData = Object.fromEntries(
-    [..._sections.entries()].map(([id, s]) => [id, s.data])
-  );
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Stream Overlay</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;900&family=JetBrains+Mono:wght@500;700&display=swap">
-<style>
+const _SECTION_CSS = `
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
   :root {
@@ -580,6 +566,7 @@ function _buildHtml() {
     color: var(--muted);
     letter-spacing: 0.04em;
   }
+  .section-body  { /* content is delegated to the plugin's render fn */ }
 
   .entry {
     display: grid;
@@ -612,6 +599,15 @@ function _buildHtml() {
   }
   .entry-main   { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .entry-id     { font-size: 18px; font-weight: 700; color: var(--red); letter-spacing: 0.02em; line-height: 1.1; }
+  .entry-name   {
+    font-size: 15px;
+    font-weight: 700;
+    color: #fff;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .entry-user   {
     display: flex;
     align-items: center;
@@ -656,6 +652,34 @@ function _buildHtml() {
     animation: blink 1s step-start infinite;
   }
   @keyframes blink { 50% { opacity: 0; } }
+`;
+
+// ── Overlay HTML shell ────────────────────────────────────────────────────
+
+function _buildHtml() {
+  const ordered = [..._sections.entries()]
+    .sort(([, a], [, b]) => a.order - b.order);
+
+  const sectionMeta = ordered.map(([id, s]) => ({
+    id,
+    title:  s.title,
+    icon:   s.icon,
+    render: s.render,
+  }));
+
+  const initialData = Object.fromEntries(
+    [..._sections.entries()].map(([id, s]) => [id, s.data])
+  );
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stream Overlay</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;900&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+${_SECTION_CSS}
 </style>
 </head>
 <body>
@@ -983,30 +1007,7 @@ function buildStandaloneSectionPage(sectionId, opts = {}) {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;900&family=JetBrains+Mono:wght@500;700&display=swap">
 <style>
-  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-  :root {
-    --red:      #e53935;
-    --red-dim:  #7f1d1d;
-    --red-glow: rgba(229, 57, 53, 0.15);
-    --bg:       rgba(10, 8, 8, 0.92);
-    --border:   rgba(229, 57, 53, 0.3);
-    --text:     #f0e0e0;
-    --muted:    #6b4040;
-    --twitch:   #9147ff;
-    --youtube:  #ff0000;
-  }
-  html, body { background: transparent; width: 420px; font-family: 'Inter', sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
-  .overlay-card { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; width: 420px; }
-  .overlay-card[data-state="closed"] { border-color: var(--red-dim); opacity: 0.55; }
-  .overlay-card[data-state="closed"] .section-header { background: rgba(127,29,29,0.4); }
-  .overlay-card[data-state="closed"] .section-title  { color: var(--muted); }
-  .section-header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: rgba(229,57,53,0.08); }
-  .section-icon   { width: 22px; height: 22px; flex-shrink: 0; }
-  .section-title  { font-size: 13px; font-weight: 900; letter-spacing: 0.14em; text-transform: uppercase; color: var(--red); }
-  .section-badge  { margin-left: auto; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted); letter-spacing: 0.04em; }
-  .section-body   { /* delegate to plugin render fn */ }
-  .msg-reconnecting { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--red); border-top: 1px solid rgba(229,57,53,0.2); animation: blink 1s step-start infinite; }
-  @keyframes blink { 50% { opacity: 0; } }
+${_SECTION_CSS}
 </style>
 </head>
 <body>
