@@ -120,6 +120,80 @@ function serveStatic(url, res, req) {
 /** @type {Map<string, { title: string, icon: string, order: number, render: string, data: * }>} */
 const _sections = new Map();
 
+// Section icons are either plain text/emoji (render as text) or the small
+// inline <svg>…</svg> glyphs most sections register (render as markup).
+// The W1 fix escaped ALL icon content, which broke every SVG icon into
+// visible '<svg …>' text on the standalone overlay pages (same regression
+// class as the dashboard icon incident — that one is fixed by iconHtml() in
+// dashboard-page.js). This is the overlay-side counterpart: a strict
+// allowlist parser, run SERVER-SIDE at registration so both the /overlay
+// mosaic and buildStandaloneSectionPage() pages receive an icon that is
+// already either safe markup or inert escaped text — no client-side
+// sanitizer to ship, and nothing can re-taint it afterwards.
+// A value passes as HTML ONLY if it is one well-formed <svg> root with
+// whitelisted tags/attributes and no event handlers, scripts, external
+// refs or entity tricks; everything else — emoji, malformed markup,
+// payloads — is escaped as inert text.
+const _ICON_TAG_OK  = new Set(['svg','g','path','circle','rect','line','polyline','polygon','ellipse','text','title','defs','use']);
+const _ICON_ATTR_OK = new Set(['xmlns','viewbox','width','height','fill','stroke','stroke-width','stroke-linecap','stroke-linejoin','stroke-dasharray','stroke-dashoffset','stroke-opacity','fill-opacity','opacity','d','cx','cy','r','rx','ry','x','y','x1','y1','x2','y2','points','transform','class','style','aria-hidden','focusable','shape-rendering','paint-order','fill-rule','clip-rule','clip-path','mask','filter','vector-effect','marker-start','marker-end','preserveaspectratio','text-anchor','font-size','font-family','font-weight','lengthadjust','textlength','dx','dy']);
+const _escIconText = (v) => String(v ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+function _hasBadWord(s, words) {
+  const low = s.toLowerCase();
+  return words.some((w) => low.indexOf(w) !== -1);
+}
+
+function _sanitizeIcon(v) {
+  const s = String(v ?? '').trim();
+  if (s === '') return '';
+  if (!s.startsWith('<svg')) return _escIconText(s);          // emoji / text
+  if (s.length > 5 && !/[\t\n\r ]/.test(s[4]) && s[4] !== '>') return _escIconText(s);
+  if (!s.endsWith('</svg>')) return _escIconText(s);
+  if (s.indexOf('&') !== -1 || s.indexOf('<!--') !== -1) return _escIconText(s); // no entities/comments
+  // Single pass: validate every tag name and quoted attribute value.
+  for (let i = 0; i < s.length;) {
+    const lt = s.indexOf('<', i);
+    if (lt === -1) break;
+    let j = lt + 1;
+    if (s[j] === '/') j++;
+    const tagName = (s.slice(j).match(/^[a-zA-Z][a-zA-Z0-9-]*/) || [''])[0].toLowerCase();
+    if (!tagName || !_ICON_TAG_OK.has(tagName)) return _escIconText(s);
+    let m = j + tagName.length;
+    while (m < s.length && s[m] !== '>') {
+      while (m < s.length && /[\t\n\r ]/.test(s[m])) m++;
+      if (s[m] === '/' && s[m + 1] === '>') break;
+      if (s[m] === '>') break;
+      const attrName = (s.slice(m).match(/^[a-zA-Z][a-zA-Z0-9-]*/) || [''])[0].toLowerCase();
+      if (!attrName || !_ICON_ATTR_OK.has(attrName)) return _escIconText(s);
+      let q = m + attrName.length;
+      while (q < s.length && /[\t\n\r ]/.test(s[q])) q++;
+      if (s[q] === '=') {
+        q++;
+        while (q < s.length && /[\t\n\r ]/.test(s[q])) q++;
+        if (s[q] !== '"') return _escIconText(s);             // unquoted / single-quoted value
+        const close = s.indexOf('"', q + 1);
+        if (close === -1) return _escIconText(s);              // unterminated value
+        const val = s.slice(q + 1, close);
+        if (val.indexOf('<') !== -1 || val.indexOf('>') !== -1) return _escIconText(s);
+        if (attrName === 'style' && _hasBadWord(val, ['url(', '@import', 'expression('])) return _escIconText(s);
+        m = close + 1;
+      } else {
+        m = q;                                                // bare attribute (e.g. focusable)
+      }
+    }
+    const gt = s.indexOf('>', m);
+    if (gt === -1) return _escIconText(s);                    // unterminated tag
+    i = gt + 1;
+  }
+  // Belt-and-braces: no event handlers, scripts or external refs anywhere.
+  if (_hasBadWord(s, ['onload=', 'onerror=', 'onclick=', 'onmouseover=', '<script', 'javascript:', 'data:text', 'href=', 'xlink', 'foreignobject', '<iframe', '<image', '<embed', '<animate'])) {
+    return _escIconText(s);
+  }
+  return s; // well-formed safe SVG → passes through as HTML
+}
+
 function registerSection(id, { title, icon = '', order = 50, render }) {
   if (typeof render !== 'string') {
     throw new TypeError(
@@ -127,7 +201,10 @@ function registerSection(id, { title, icon = '', order = 50, render }) {
       `to a string via myFn.toString() — the browser will eval it.`
     );
   }
-  _sections.set(id, { title, icon, order, render, data: null });
+  // Sanitized once, at the door — both the mosaic (_buildHtml) and the
+  // standalone pages (buildStandaloneSectionPage) interpolate s.icon after
+  // this point, so a hostile string can never reach either surface raw.
+  _sections.set(id, { title, icon: _sanitizeIcon(icon), order, render, data: null });
   log.info(`[overlay] Section registered: ${id}`);
 }
 
@@ -747,6 +824,8 @@ ${_SECTION_CSS}
     card.id        = 'card-' + s.id;
     card.innerHTML =
       '<div class="section-header">' +
+        // s.icon was sanitized at registerSection() — safe markup or inert
+        // escaped text; interpolating it raw is what makes SVG glyphs render.
         '<span class="section-icon">'  + s.icon          + '</span>' +
         '<span class="section-title">' + esc(s.title)    + '</span>' +
         '<span class="section-badge" id="badge-' + s.id + '"></span>' +
@@ -1089,8 +1168,11 @@ function buildStandaloneSectionPage(sectionId, opts = {}) {
     return `<!DOCTYPE html><html><body><pre>Section "${sectionId}" not registered</pre></body></html>`;
   }
 
-  // Escape BOTH interpolations (review W1: legacy interpolated s.icon and
-  // s.title raw — stored XSS in every standalone overlay page origin).
+  // Titles are still escaped here (review W1). Icons are NOT double-escaped
+  // anymore: registerSection() ran _sanitizeIcon() at the door, so s.icon is
+  // already either well-formed safe SVG markup (must interpolate as markup to
+  // render) or inert escaped text. Escaping again here is what turned every
+  // SVG icon into literal '<svg …>' text on these pages (regression of W1).
   const safeTitle  = escIcon(s.title ?? sectionId);
   const pageTitle  = escIcon(opts.title ?? s.title ?? sectionId);
 
@@ -1108,7 +1190,7 @@ ${_SECTION_CSS}
 <body>
 <div class="overlay-card" id="card-${sectionId}">
   <div class="section-header">
-    <span class="section-icon">${escIcon(s.icon)}</span>
+    <span class="section-icon">${s.icon}</span>
     <span class="section-title">${safeTitle}</span>
     <span class="section-badge" id="badge-${sectionId}"></span>
   </div>
