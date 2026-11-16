@@ -214,6 +214,88 @@ test('W1 escaping: standalone page sanitizes hostile titles and icons', () => {
   assert.ok(html.includes('&lt;'), 'escaping actually happened');
 });
 
+// ── W1: overlay icons are sanitized, not blanket-escaped ────────────────────
+// Incident (Nov 2026, same class as the dashboard icon fix): the first XSS
+// fix escaped ALL section-icon content, but the section icons are raw
+// <svg>…</svg> markup — so the standalone overlay pages (gd-queue, gacha…)
+// rendered literal '<svg viewBox=…>' text instead of glyphs. registerSection()
+// now runs _sanitizeIcon() at the door; these assertions pin both halves:
+// safe SVG passes through as markup, everything hostile stays escaped.
+test('W1 icons: safe SVG passes through unmodified, hostile payloads are escaped', () => {
+  const os = require('../src/overlay-server');
+
+  // 1. The real gd-queue icon (registry corpus representative) must survive
+  //    byte-identical — trimming whitespace only.
+  const gdIcon = `<svg viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="11,2 13.5,8.5 20.5,8.5 14.9,12.7 17,19.5 11,15.3 5,19.5 7.1,12.7 1.5,8.5 8.5,8.5"
+             fill="none" stroke="#00e5ff" stroke-width="1.4" stroke-linejoin="round"/>
+  </svg>`;
+  os.registerSection('icon-ok', { title: 'OK', icon: gdIcon, render: 'function(){}' });
+  const stored = os._getSectionMeta('icon-ok').icon;
+  assert.strictEqual(stored, gdIcon.trim(), 'real gd-queue icon must pass unmodified');
+
+  // 2. Emoji / plain text stays intact (no markup, nothing to escape).
+  os.registerSection('icon-emoji', { title: 'E', icon: '🔗', render: 'function(){}' });
+  assert.strictEqual(os._getSectionMeta('icon-emoji').icon, '🔗', 'emoji icon intact');
+
+  // 3. Every hostile input must come out escaped (contains &lt;) and never
+  //    contain live markup.
+  const hostile = [
+    '<svg onload="alert(1)"><path d="M0 0"/></svg>',
+    '<svg><foreignObject><iframe src="x"></iframe></foreignObject></svg>',
+    '<svg><script>alert(1)</script></svg>',
+    '<svg width=20></svg>',
+    '<svg><use href="evil.svg"/></svg>',
+    '<svg width=\'20\'></svg>',
+    '<svg><rect width="1" height="1" onmouseover="x"/></svg>',
+    '<svg style="fill:url(#x)"><path d="M0 0"/></svg>',
+    '<svg>&amp;</svg>',
+  ];
+  let h = 0;
+  for (const ic of hostile) {
+    os.registerSection('icon-bad-' + h, { title: 'B', icon: ic, render: 'function(){}' });
+    const out = os._getSectionMeta('icon-bad-' + h).icon;
+    assert.ok(String(out).includes('&lt;'),
+      `hostile icon must be escaped, got: ${String(out).slice(0, 60)}`);
+    h++;
+  }
+});
+
+test('W1 icons: standalone page + mosaic render sanitized SVG as markup', () => {
+  const os = require('../src/overlay-server');
+  const gdIcon = `<svg viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <polygon points="11,2 13.5,8.5 20.5,8.5 14.9,12.7 17,19.5 11,15.3 5,19.5 7.1,12.7 1.5,8.5 8.5,8.5"
+             fill="none" stroke="#00e5ff" stroke-width="1.4" stroke-linejoin="round"/>
+  </svg>`;
+  os.registerSection('icon-page', { title: 'P', icon: gdIcon, render: 'function(){}' });
+
+  // Standalone page (what /gd-queue serves): the icon span must contain the
+  // raw <svg markup — escaped output here is the exact user-visible bug
+  // ('<svg …>' text showing in the overlay instead of the glyph).
+  const page = os.buildStandaloneSectionPage('icon-page');
+  assert.ok(page.includes('<span class="section-icon"><svg viewBox'),
+    'standalone page interpolates safe SVG as markup');
+  assert.ok(!page.includes('&lt;svg'), 'no escaped svg anywhere in the page');
+
+  // The /overlay mosaic ships the icon through JSON.stringify into the
+  // client script; it must also be the raw markup, not pre-escaped text.
+  const meta = os._getSectionMeta('icon-page');
+  assert.strictEqual(meta.icon, gdIcon.trim(),
+    'mosaic-bound icon is unmodified markup');
+});
+
+test('W1 icons: hostile icon never yields live markup in served HTML', () => {
+  const os = require('../src/overlay-server');
+  os.registerSection('icon-xss', {
+    title: 'X',
+    icon: '<svg onload="alert(1)"><path d="M0 0"/></svg>',
+    render: 'function(){}',
+  });
+  const page = os.buildStandaloneSectionPage('icon-xss');
+  assert.ok(!page.includes('<svg onload'), 'no live onload svg in served page');
+  assert.ok(page.includes('&lt;svg onload'), 'payload visible only as escaped text');
+});
+
 // ── W1: websub body cap ─────────────────────────────────────────────────────
 test('W1 websub: body collector has the 256KB cap', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src/websub.js'), 'utf8');
