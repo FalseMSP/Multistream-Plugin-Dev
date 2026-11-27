@@ -11,9 +11,9 @@
  *                           if the user already has a level in the queue,
  *                           their previous entry is replaced with the new one
  *   !queue <levelId> [notes] — alias for !q
- *   !q                    — show the current queue (alias for /queue list)
+ *   !q                    — show your own position in the queue
  *   !ql                   — bot replies with the current queue length in that chat
- *   !p                    — show your own position in the queue
+ *   !p                    — alias for !q (show your own position in the queue)
  *
  * Discord slash commands:
  *   /next          — dequeue and display the next level ID
@@ -1144,25 +1144,20 @@ twitchExt.registerFeed({
 async function processMessage(msg) {
   const text = msg.message.trim();
 
-  // !q (no args) — show the current queue
-  if (CMD_LIST.test(text)) {
-    if (!_enabled) {
-      const send = _chatReply[msg.platform];
-      if (send) send('The level queue is currently closed.')
-        ?.catch(e => log.error('[gd-queue] chat reply error:', e.message));
-      return { message: null };
-    }
-
-    const len = _queue.length;
-    let reply;
-    if (len === 0) {
-      reply = 'The level queue is currently empty!';
-    } else {
-      const entries = _queue.map((e, i) => `#${i + 1}: ${e.levelId} (${e.username}${e.notes ? ` — ${e.notes}` : ''})`).join(' | ');
-      reply = `Queue (${len}): ${entries}`;
-    }
-
+  // !q (no args) / !p — show the calling user's own position in the queue
+  // (the full queue stays on the dashboard widget and Discord /queue list)
+  if (CMD_LIST.test(text) || CMD_POS.test(text)) {
     const send = _chatReply[msg.platform];
+    const idx  = _findByUser(msg.username);
+    let reply;
+    if (!_enabled && idx === -1) {
+      reply = 'The level queue is currently closed.';
+    } else if (idx === -1) {
+      reply = `${msg.username} you are not in the queue.`;
+    } else {
+      const entry = _queue[idx];
+      reply = `${msg.username} you are #${idx + 1} in the queue (level ${entry.levelId}${entry.notes ? ` — ${entry.notes}` : ''}).`;
+    }
     if (send) send(reply)?.catch(e => log.error('[gd-queue] chat reply error:', e.message));
 
     return { message: null };
@@ -1210,23 +1205,6 @@ async function processMessage(msg) {
     const send = _chatReply[msg.platform];
     if (send) send(reply)?.catch(e => log.error('[gd-queue] chat reply error:', e.message));
 
-    return { message: null };
-  }
-
-  // !p — show the calling user's position in the queue
-  if (CMD_POS.test(text)) {
-    const send = _chatReply[msg.platform];
-    const idx  = _findByUser(msg.username);
-    let reply;
-    if (!_enabled && idx === -1) {
-      reply = 'The level queue is currently closed.';
-    } else if (idx === -1) {
-      reply = `${msg.username} you are not in the queue.`;
-    } else {
-      const entry = _queue[idx];
-      reply = `${msg.username} you are #${idx + 1} in the queue (level ${entry.levelId}${entry.notes ? ` — ${entry.notes}` : ''}).`;
-    }
-    if (send) send(reply)?.catch(e => log.error('[gd-queue] chat reply error:', e.message));
     return { message: null };
   }
 
