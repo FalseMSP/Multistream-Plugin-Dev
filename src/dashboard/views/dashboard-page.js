@@ -225,7 +225,8 @@ function buildDashboardPage() {
     border-radius: 3px; padding: 1px 5px;
     flex-shrink: 0; align-self: center; white-space: nowrap;
   }
-  /* Chat level badge (leveling plugin stamps msg.level) */
+  /* Chat level badge — base shape + legacy gold fallback; the tier colour
+     (leveling stamps msg.levelColor) overrides these inline per message */
   .chat-level-badge {
     font-size: 9px; font-family: var(--mono); font-weight: 700;
     letter-spacing: 0.04em;
@@ -1389,6 +1390,14 @@ function buildDashboardPage() {
     });
   }
 
+  // '#7ec8ff' → '126,200,255' — lets badge styles derive their translucent
+  // background/border from the tier colour the leveling plugin stamps.
+  function hexToRgbTrio(hex) {
+    const h = String(hex || '').replace('#', '');
+    const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16);
+    return (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
+  }
+
   function buildChatRow(msg) {
     const row = document.createElement('div');
     // Purple (first-ever) takes precedence over the orange this-stream banner
@@ -1413,12 +1422,21 @@ function buildDashboardPage() {
     nameBtn.addEventListener('click', () => openModModal(msg.username, msg.platform));
     row.appendChild(nameBtn);
 
-    // Level badge (leveling plugin stamps msg.level) — sits between the
-    // username and the message separator.
+    // Level badge (leveling plugin stamps msg.level + msg.levelColor) — sits
+    // between the username and the message separator. The colour climbs the
+    // leveling tier ladder (gray → light blue → green → blue → orange → red
+    // at L100+); the CSS class keeps the legacy gold as a fallback for any
+    // message that arrives without a stamped colour.
     if (msg.level != null) {
       const levelBadge = document.createElement('span');
       levelBadge.className = 'chat-level-badge';
       levelBadge.textContent = 'Lv ' + msg.level;
+      if (msg.levelColor) {
+        const rgb = hexToRgbTrio(msg.levelColor);
+        levelBadge.style.cssText = 'color:' + msg.levelColor +
+          ';background:rgba(' + rgb + ',0.10)' +
+          ';border:1px solid rgba(' + rgb + ',0.35)';
+      }
       row.appendChild(levelBadge);
     }
 

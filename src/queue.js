@@ -175,6 +175,29 @@ function normaliseRedeemTitle(raw) {
     .toLowerCase();
 }
 
+// ── YouTube paid-event amount formatting ────────────────────────────────────
+// masterchat parses Super Chat / Super Sticker purchaseAmountText into
+// { amount: 5.0, currency: 'USD' } (its SYMBOL_TO_TLS_MAP turns '$'/'US$' into
+// ISO codes). Consumed by stream-events and event-feed to render "$5.00"-style
+// labels. JPY/KRW have no minor unit — render them without decimals.
+const YT_CURRENCY_SYMBOLS = { USD: '$', EUR: '€', GBP: '£', JPY: '¥', KRW: '₩', ILS: '₪', PHP: '₱' };
+
+/**
+ * Format a YouTube paid-event amount for display.
+ * @param {number|string|null} amount   Parsed amount (5 or 2.5)
+ * @param {string|null}        currency ISO code from masterchat ('USD')
+ * @returns {string|null} '$5.00' / '€2.50' / 'JPY 1000' — null when unknown
+ */
+function formatYtAmount(amount, currency) {
+  if (amount == null || amount === '') return null;
+  const n   = Number(amount);
+  const sym = YT_CURRENCY_SYMBOLS[currency] ?? (currency ? `${currency} ` : '');
+  const body = Number.isFinite(n)
+    ? (currency === 'JPY' || currency === 'KRW' ? Math.round(n).toString() : n.toFixed(2))
+    : String(amount);
+  return sym + body;
+}
+
 // ── Module exports ────────────────────────────────────────────────────────
 
 module.exports = {
@@ -190,4 +213,5 @@ module.exports = {
 
   // Helpers
   normaliseRedeemTitle,
+  formatYtAmount,
 };

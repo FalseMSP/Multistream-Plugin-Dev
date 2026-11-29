@@ -30,6 +30,7 @@
 
 const log = require('./logger');
 const connections = require('./dashboard/connections');
+const { formatYtAmount } = require('./queue');
 const https = require('https');
 const zlib  = require('zlib');
 
@@ -271,6 +272,20 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
 
     if (!skipDispatch) {
       for (const action of result?.actions ?? []) {
+        // ── YouTube paid events: Super Chat + Super Sticker ────────────────
+        // (see _ytPaidEvent below for the mapping and consumers)
+        const paid = _ytPaidEvent(action);
+        if (paid) {
+          if (action.id && _isDuplicate(session, action.id)) continue;
+          _cacheParticipant(session, paid.username, paid.channelId);
+          log.info(
+            `[YouTube] ${paid.type === 'supersticker' ? 'Super Sticker' : 'Super Chat'}: ` +
+            `${paid.username ?? '<anonymous>'} ${formatYtAmount(paid.amount, paid.currency) ?? ''}`
+          );
+          queue.pushMessage({ platform: 'youtube', ...paid });
+          continue;
+        }
+
         if (
           action.type === 'addMembershipItemAction' ||
           action.type === 'addMembershipMilestoneItemAction' ||
@@ -330,6 +345,57 @@ function _stringifyRuns(runs) {
   return runs
     .map(r => r.text ?? r.emoji?.shortcuts?.[0] ?? r.emoji?.emojiId ?? '')
     .join('');
+}
+
+/**
+ * Map a YouTube PAID live-chat action to the queue event it should emit.
+ *
+ * YouTube's fan-funding products that appear in live chat (Google: "Super
+ * Stickers are a type of Super Chat message that displays an image"):
+ *   • addSuperChatItemAction     → paid highlighted message  → type 'superchat'
+ *   • addSuperStickerItemAction  → paid animated sticker    → type 'supersticker'
+ * masterchat parses the renderer for us: `amount` is already a NUMBER (5, 2.5)
+ * and `currency` an ISO code ('USD' — see masterchat's SYMBOL_TO_TLS_MAP).
+ * Channel memberships (new member / milestone / gift purchase) are handled
+ * separately in the lane loop as type:'subscribe'; gift REDEMPTION is ignored
+ * there on purpose — the purchase action already pushed one 'subscribe' per
+ * gift, so counting redemptions too would double-count members.
+ *
+ * Emitted through queue.pushMessage like subscribe/like — NOT pushDonation —
+ * so gacha's Twitch-only onDonation triggers never see them. Consumers:
+ *   • leveling      → XP (XP_PER_CURRENCY_UNIT per currency unit)
+ *   • stream-events → dashboard Stream Events feed
+ *   • event-feed    → OBS overlay event feed
+ *
+ * Exported for tests (pure — no session/queue access).
+ * @param {object} action masterchat action from the fetch lane
+ * @returns {object|null} event payload for queue.pushMessage, or null
+ */
+function _ytPaidEvent(action) {
+  if (action?.type === 'addSuperChatItemAction') {
+    return {
+      type: 'superchat',
+      username: action.authorName ?? null,
+      channelId: action.authorChannelId ?? null,
+      message: _stringifyRuns(action.message) || null,
+      amount: action.amount,
+      currency: action.currency,
+    };
+  }
+  if (action?.type === 'addSuperStickerItemAction') {
+    return {
+      type: 'supersticker',
+      username: action.authorName ?? null,
+      channelId: action.authorChannelId ?? null,
+      // Stickers carry no text message — the sticker itself is the content.
+      message: action.stickerText || null,
+      amount: action.amount,
+      currency: action.currency,
+      stickerUrl: action.stickerUrl || null,
+      stickerText: action.stickerText || null,
+    };
+  }
+  return null;
 }
 
 /**
@@ -1174,6 +1240,7 @@ module.exports = {
   _findLiveVideoId,
   _scrapeGetText,
   _watchdogBackoffMultiplier,
+  _ytPaidEvent,
 
   stopSubscriberPoller() {
     if (_subPollerTimer) { clearInterval(_subPollerTimer); _subPollerTimer = null; }

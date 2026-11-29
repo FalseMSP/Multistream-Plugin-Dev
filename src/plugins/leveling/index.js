@@ -16,7 +16,8 @@
  *   • Messages that start with "!" never earn XP — command spam shouldn't level.
  *   • DONATIONS, deliberately substantial:
  *       – Twitch bits:        +1 XP per bit   (100 bits ≈ $1 → 100 XP)
- *       – YouTube super chat: +100 XP per currency unit ($5 → 500 XP)
+ *       – YouTube super chat / super sticker:
+ *             +100 XP per currency unit ($5 → 500 XP)
  *     ≈ $13 in donations ≈ one full linear level at any level.
  *
  * ── Level curve ──────────────────────────────────────────────────────────────
@@ -34,11 +35,13 @@
  *   1300 XP ≈ 3.6 reference days.
  *
  * ── Display (issue #21) ──────────────────────────────────────────────────────
- *   Every message that passes through the pipeline is enriched with `level`,
- *   which the OBS chat overlay (zchat-overlay) and the dashboard Live Chat
- *   column render as a small badge next to the username. The OBS overlay's
- *   badge can be hidden — see "Overlay toggle" below; the dashboard column
- *   always shows it.
+ *   Every message that passes through the pipeline is enriched with `level`
+ *   and `levelColor`, which the OBS chat overlay (zchat-overlay) and the
+ *   dashboard Live Chat column render as a small badge next to the username.
+ *   The badge colour climbs the LEVEL_BADGE_TIERS ladder as the viewer
+ *   levels up: gray → light blue (L10) → green (L25) → blue (L50) →
+ *   orange (L75) → red at L100+. The OBS overlay's badge can be hidden —
+ *   see "Overlay toggle" below; the dashboard column always shows it.
  *
  * ── Chat commands ────────────────────────────────────────────────────────────
  *   !level       — your current level + XP, and XP needed for the next level
@@ -166,6 +169,39 @@ function levelForXp(xp) {
   return RAMP_LEVELS + Math.floor((x - rampXp) / LINEAR_STEP);
 }
 
+// ─── Level badge tiers ────────────────────────────────────────────────────────
+// The "Lv" badge (dashboard chat + zchat-overlay) upgrades its colour as a
+// viewer's level grows: gray for newcomers, warming up through blue/green
+// into orange, and red for the L100+ veterans of the 1-year target curve.
+// Single source of truth — leveling stamps `msg.levelColor` alongside
+// `msg.level` and every render surface consumes that field. The previous
+// flat gold (#ffd166) stays as the render-side fallback for messages that
+// somehow skip this plugin.
+const LEVEL_BADGE_TIERS = [
+  { min: 1,   name: 'gray',       color: '#9e9e9e' }, // newcomers
+  { min: 10,  name: 'light blue', color: '#7ec8ff' },
+  { min: 25,  name: 'green',      color: '#58d68d' },
+  { min: 50,  name: 'blue',       color: '#4d8dff' },
+  { min: 75,  name: 'orange',     color: '#ff9f43' },
+  { min: 100, name: 'red',        color: '#ff5555' }, // L100+ veterans
+];
+
+/**
+ * Badge colour for a level — the last tier whose `min` the level has reached.
+ * Exported so tests can walk the boundaries and future surfaces (leaderboards,
+ * channel-point icons) can share the palette.
+ * @param {number} level
+ * @returns {string} hex colour
+ */
+function levelBadgeColor(level) {
+  const l = Math.max(1, Math.floor(Number(level) || 1));
+  let color = LEVEL_BADGE_TIERS[0].color;
+  for (const tier of LEVEL_BADGE_TIERS) {
+    if (l >= tier.min) color = tier.color;
+  }
+  return color;
+}
+
 // ─── Persistence ──────────────────────────────────────────────────────────────
 
 let _saveTimer = null;
@@ -270,9 +306,11 @@ function _bitsToXp(amount) {
 }
 
 /**
- * XP for a YouTube super chat. `amount` may arrive as a number (5) or a
- * formatted string ("US$5.00", "$5.00") depending on the emitter — parse the
- * digits and treat them as major currency units (see XP_PER_CURRENCY_UNIT).
+ * XP for a YouTube super chat / super sticker (same rate — a sticker is
+ * Google's "type of Super Chat message that displays an image"). `amount`
+ * may arrive as a number (5) or a formatted string ("US$5.00") depending on
+ * the emitter — parse the digits and treat them as major currency units
+ * (see XP_PER_CURRENCY_UNIT).
  */
 function _superchatToXp(amount) {
   if (amount == null) return 0;
@@ -359,12 +397,13 @@ function onChatReady(chatReply) {
  * through untouched.
  */
 async function processMessage(msg) {
-  // ── YouTube super chat (synthetic event, flows through onMessage) ──────────
-  // stream-events consumes these for the event feed; we grant the donation XP
-  // here and pass the message through untouched (no level stamp needed — the
-  // event feed renders it, not chat).
-  if (msg?.type === 'superchat') {
-    _grantDonationXp(msg.platform, 'superchat', msg.username, _superchatToXp(msg.amount));
+  // ── YouTube paid events: super chat / super sticker (onMessage events) ─────
+  // Emitted by youtube.js (_ytPaidEvent) with a parsed `amount`; the string
+  // parse in _superchatToXp stays as a defensive fallback for other emitters.
+  // The event feeds render these; we grant the donation XP and pass the
+  // message through untouched (no level stamp — this is not chat).
+  if (msg?.type === 'superchat' || msg?.type === 'supersticker') {
+    _grantDonationXp(msg.platform, msg.type, msg.username, _superchatToXp(msg.amount));
     return { message: msg };
   }
 
@@ -397,7 +436,9 @@ async function processMessage(msg) {
       return { message: null }; // suppress the command from the main feed
     }
     // Some other command — no XP, but keep any level badge consistent.
-    return level > 0 ? { message: { ...msg, level } } : { message: msg };
+    return level > 0
+      ? { message: { ...msg, level, levelColor: levelBadgeColor(level) } }
+      : { message: msg };
   }
 
   // ── Passive XP (cooldown-gated) ───────────────────────────────────────────
@@ -408,7 +449,7 @@ async function processMessage(msg) {
     _awardXp(username, XP_PER_MESSAGE);
   }
 
-  return { message: { ...msg, level } };
+  return { message: { ...msg, level, levelColor: levelBadgeColor(level) } };
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -614,6 +655,8 @@ module.exports = {
   removeXp,
   levelForXp,
   xpForLevel,
+  levelBadgeColor,
+  LEVEL_BADGE_TIERS,
   tickWatchXp,
   onLevelUp,
   offLevelUp,
