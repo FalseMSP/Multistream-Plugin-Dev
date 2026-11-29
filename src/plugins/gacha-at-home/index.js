@@ -34,7 +34,7 @@ const LOOT_TABLE = [
   { id: 'fah',              label: 'Fahhhhh',                       rarity: 'epic',  icon: 'fah',              odds:  1.00, premiumOdds: 5.00, redeem: 'Fah'                   },
   { id: 'screaming-chicken',label: 'Screaming Chicken',             rarity: 'epic',  icon: 'screaming-chicken',odds:  1.00, premiumOdds: 5.00, redeem: 'Chicken Scream'        },
   { id: 'vip',              label: 'VIP',                           rarity: 'uncommon',  icon: 'vip',              odds:  0.00, premiumOdds: 0.00, redeem: 'Vip'                   },
-  { id: 'pull-fragment',    label: 'Pull Fragment',                 rarity: 'uncommon',  icon: 'pull-fragment',    odds:  1.00, premiumOdds: 2.00, redeem: 'Pull Fragment'         },
+  { id: 'pull-fragment',    label: 'Pull Fragment',                 rarity: 'uncommon',  icon: 'pull-fragment',    odds:  1.00, premiumOdds: 2.00, redeem: 'Pull Fragment', needsOwner: true },
   { id: '1000-points',      label: '1000 Channel Points',           rarity: 'uncommon',  icon: '1000-points',      odds:  0.00, premiumOdds: 0.00, redeem: '1000 Channel Points'   },
   // Rare (disabled)
   { id: 'premium-roll',     label: '1x Premium Roll',               rarity: 'rare',      icon: 'premium-roll',     odds:  0.00, premiumOdds: 0.00, redeem: '1x Premium Roll'       },
@@ -174,12 +174,14 @@ function _buildMachine() {
 // ../gacha-shared/pull-machine.js — identical choreography, explicit FSM,
 // asserted against the legacy contract by test/gacha-machine.test.js.
 
-function triggerPull({ user, isPremium = false }) {
+function triggerPull({ user, isPremium = false, anonymous = false }) {
   if (!_machine) {
     log.warn('[budgetgacha] triggerPull before init — pull ignored');
     return;
   }
-  _machine.triggerPull({ user, isPremium });
+  // anonymous passthrough (see pull-machine.js): like/ownerless-sub pulls
+  // must not award needsOwner items (issue #23).
+  _machine.triggerPull({ user, isPremium, anonymous });
 }
 
 // ─── Redeem / bits / sub titles ───────────────────────────────────────────────
@@ -262,16 +264,20 @@ function init(context) {
 }
 
 async function processMessage(msg) {
-  // YouTube like events (type: 'like' injected by youtube.js like poller)
+  // YouTube like events (type: 'like' injected by youtube.js like poller).
+  // Likes carry NO username, so the pull is anonymous: the reveal still plays
+  // on stream ("for a viewer"), but owner-awarded items (Pull Fragment) are
+  // discarded at reveal time instead of being assigned to that placeholder
+  // name and polluting fragments.json (issue #23).
   if (msg.platform === 'youtube' && msg.type === 'like') {
-    log.info('[budgetgacha] YT like → 1 standard pull');
-    triggerPull({ user: 'a viewer', isPremium: false });
+    log.info('[budgetgacha] YT like → 1 standard pull (anonymous)');
+    triggerPull({ user: 'a viewer', isPremium: false, anonymous: true });
     return { message: null };
   }
 
   // YouTube subscriber events (type: 'subscribe' injected by youtube.js poller)
   if (msg.platform === 'youtube' && msg.type === 'subscribe') {
-    const user = msg.username ?? 'someone';
+    const user = msg.username ?? 'a viewer';
     if (_ytSubBatchTimer) {
       // Absorb burst — don't queue another pull
       log.info(`[budgetgacha] YT subscribe from ${user ?? 'anonymous'} — absorbed into active batch`);
@@ -280,7 +286,9 @@ async function processMessage(msg) {
       _ytSubBatchTimer = setTimeout(() => {
         _ytSubBatchTimer = null;
         log.info(`[budgetgacha] YT sub batch fired → 1 standard pull for ${_ytSubBatchUser ?? 'anonymous'}`);
-        triggerPull({ user: _ytSubBatchUser ?? 'someone', isPremium: false });
+        // Anonymous when the poller couldn't resolve a display name — same
+        // owner-award policy as like pulls (issue #23).
+        triggerPull({ user: _ytSubBatchUser ?? 'a viewer', isPremium: false, anonymous: !msg.username });
         _ytSubBatchUser = null;
       }, YT_SUB_BATCH_MS);
       log.info(`[budgetgacha] YT subscribe from ${user ?? 'anonymous'} → batching for ${YT_SUB_BATCH_MS}ms`);
@@ -304,4 +312,8 @@ module.exports = {
   onChatReady,
   processMessage,
   triggerPull,
+
+  // Exported so regression tests can assert owner-award flags on the real
+  // table (test/fragment-discard.test.js — issue #23).
+  LOOT_TABLE,
 };
