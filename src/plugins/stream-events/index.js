@@ -29,6 +29,7 @@
 const log       = require('../../logger');
 const dashboard = require('../../dashboard');
 const { addRoute } = require('../../overlay-server');
+const { formatYtAmount } = require('../../queue');
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -114,6 +115,7 @@ dashboard.registerWidget('stream-events', {
       video:     '#ff6b6b',
       like:      '#ff9f43',
       superchat: '#ffd700',
+      supersticker: '#ffb300',
       raid:          '#ff9800',
       'watch-streak': '#ff5722',
     };
@@ -128,6 +130,7 @@ dashboard.registerWidget('stream-events', {
       video:     '🎬',
       like:      '👍',
       superchat: '💛',
+      supersticker: '🏷️',
       raid:          '⚔️',
       'watch-streak': '🔥',
     };
@@ -258,11 +261,18 @@ function init(context) {
         return;
       }
       if (type === 'superchat') {
-        const amountStr = (amount != null && currency)
-          ? `${currency}${amount}`
-          : amount != null ? String(amount) : null;
+        const amountStr = formatYtAmount(amount, currency);
         _push({ type, platform, username, ts: _ts(),
           label: `super chat${amountStr ? ` (${amountStr})` : ''}`,
+          detail: message || null });
+        return;
+      }
+      if (type === 'supersticker') {
+        // A Super Sticker is Google's "type of Super Chat message that
+        // displays an image" — same money, sticker instead of text.
+        const amountStr = formatYtAmount(amount, currency);
+        _push({ type, platform, username, ts: _ts(),
+          label: `super sticker${amountStr ? ` (${amountStr})` : ''}`,
           detail: message || null });
         return;
       }

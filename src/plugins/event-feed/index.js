@@ -1,7 +1,7 @@
 'use strict';
 
 const log = require('../../logger');
-const { normaliseRedeemTitle } = require('../../queue'); // shared [YT]-strip helper (review W3)
+const { normaliseRedeemTitle, formatYtAmount } = require('../../queue'); // shared [YT]-strip + amount helpers (review W3)
 const { registerSection, updateSection, addRoute } = require('../../overlay-server');
 const fs   = require('fs');
 const path = require('path');
@@ -27,6 +27,8 @@ const TYPE_CONFIG = {
   bits:          { emoji: '💎', color: '#00d4ff', label: 'Bits'       },
   like:          { emoji: '👍', color: '#ff4444', label: 'Like'       },
   subscribe:     { emoji: '🔔', color: '#ff0000', label: 'Subscribe'  },
+  superchat:     { emoji: '💛', color: '#ffd700', label: 'Super Chat' },
+  supersticker:  { emoji: '🏷️', color: '#ffb300', label: 'Super Sticker' },
   redeem:        { emoji: '🎯', color: '#00e676', label: 'Redeem'     },
   raid:          { emoji: '⚔️', color: '#ff9800', label: 'Raid'       },
   'watch-streak':{ emoji: '🔥', color: '#ff5722', label: 'Streak'     },
@@ -147,7 +149,7 @@ function init(context) {
 }
 
 // processMessage handles events delivered as messages (YT subscribe, like,
-// Twitch raid, Twitch watch-streak share).
+// super chat, super sticker, Twitch raid, Twitch watch-streak share).
 async function processMessage(msg) {
   if (msg.platform === 'youtube') {
     if (msg.type === 'subscribe') {
@@ -157,6 +159,13 @@ async function processMessage(msg) {
     if (msg.type === 'like') {
       _push('like', null);
       return { message: msg };
+    }
+    if (msg.type === 'superchat' || msg.type === 'supersticker') {
+      // Paid fan-funding events (emitted by youtube.js from masterchat's
+      // addSuperChatItemAction / addSuperStickerItemAction).
+      const amount = formatYtAmount(msg.amount, msg.currency);
+      _push(msg.type, msg.username ?? 'anonymous', amount);
+      return { message: msg }; // leveling still needs the XP hook
     }
   }
 

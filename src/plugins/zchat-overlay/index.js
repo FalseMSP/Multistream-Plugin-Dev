@@ -117,9 +117,9 @@ _loadSettings();
 // dashboard chat column can produce identical emote segments — see that
 // module for the implementation.
 
-function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level) {
+function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor) {
   const segments = buildSegments(message, emotesTag, ytEmotes, thirdPartyEmotes);
-  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null };
+  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null, levelColor: levelColor ?? null };
 
   const list = state[platform];
   list.push(entry);
@@ -145,12 +145,21 @@ for (const platform of ['youtube', 'twitch']) {
       const count = data?.messages?.length ?? 0;
       badge.textContent = count + ' msgs';
       el.style.cssText = 'padding:8px 12px;font-family:monospace;font-size:12px;';
+      // Tier-coloured badge (leveling stamps m.levelColor; legacy gold fallback)
+      function lvBadge(m) {
+        var c = m.levelColor || '#ffd166';
+        var h = String(c).replace('#', '');
+        if (h.length === 3) h = h.replace(/./g, '$&$&');
+        var n = parseInt(h, 16);
+        var rgb = isNaN(n) ? '255,209,102' : (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
+        return '<span style="font-size:10px;color:' + c + ';background:rgba(' + rgb + ',0.12);border:1px solid rgba(' + rgb + ',0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>';
+      }
       const last = data?.messages?.slice(-3) ?? [];
       if (!last.length) { el.textContent = 'No messages yet.'; return; }
       el.innerHTML = last.map(m =>
         '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
         '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
-        ((data.showLevels !== false && m.level) ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
+        ((data.showLevels !== false && m.level) ? lvBadge(m) : '') +
         ': ' + esc(m.message) + '</div>'
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
     }).toString(),
@@ -164,19 +173,28 @@ const combinedOpts = {
   title: 'Combined Chat',
   order: 12,
   icon: `<svg viewBox="0 0 22 22" xmlns="http://www.w3.org/2000/svg"><rect width="22" height="22" rx="5" fill="#333"/><rect x="3" y="3" width="7" height="7" rx="1" fill="#FF0000"/><rect x="12" y="3" width="7" height="7" rx="1" fill="#9146FF"/><rect x="3" y="12" width="16" height="2" rx="1" fill="#fff" opacity="0.5"/><rect x="3" y="16" width="10" height="2" rx="1" fill="#fff" opacity="0.3"/></svg>`,
-  render: (function render(data, el, esc, { badge }) {
-    const count = data?.messages?.length ?? 0;
-    badge.textContent = count + ' msgs';
-    el.style.cssText = 'padding:8px 12px;font-family:monospace;font-size:12px;';
-    const last = data?.messages?.slice(-3) ?? [];
-    if (!last.length) { el.textContent = 'No messages yet.'; return; }
-    el.innerHTML = last.map(m =>
-      '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
-      '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
-      ((data.showLevels !== false && m.level) ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
-      ' [' + esc(m.platform) + ']: ' + esc(m.message) + '</div>'
-    ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
-  }).toString(),
+    render: (function render(data, el, esc, { badge }) {
+      const count = data?.messages?.length ?? 0;
+      badge.textContent = count + ' msgs';
+      el.style.cssText = 'padding:8px 12px;font-family:monospace;font-size:12px;';
+      // Tier-coloured badge (leveling stamps m.levelColor; legacy gold fallback)
+      function lvBadge(m) {
+        var c = m.levelColor || '#ffd166';
+        var h = String(c).replace('#', '');
+        if (h.length === 3) h = h.replace(/./g, '$&$&');
+        var n = parseInt(h, 16);
+        var rgb = isNaN(n) ? '255,209,102' : (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
+        return '<span style="font-size:10px;color:' + c + ';background:rgba(' + rgb + ',0.12);border:1px solid rgba(' + rgb + ',0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>';
+      }
+      const last = data?.messages?.slice(-3) ?? [];
+      if (!last.length) { el.textContent = 'No messages yet.'; return; }
+      el.innerHTML = last.map(m =>
+        '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+        '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
+        ((data.showLevels !== false && m.level) ? lvBadge(m) : '') +
+        ' [' + esc(m.platform) + ']: ' + esc(m.message) + '</div>'
+      ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
+    }).toString(),
 };
 registerSection('chat-overlay-combined', combinedOpts);
 dashboard.registerWidget('chat-overlay-combined', combinedOpts);
@@ -253,7 +271,8 @@ function buildPage(mode) {
     text-shadow: 0 0 8px ${accentHex}88, 0 1px 3px rgba(0,0,0,0.9);
   }
 
-  /* Chat level badge (leveling plugin stamps msg.level) */
+  /* Chat level badge — base shape + legacy gold fallback; the tier colour
+     (leveling stamps msg.levelColor) overrides these inline per message */
   .level-badge {
     flex-shrink: 0;
     font-size: 0.68em;
@@ -313,6 +332,16 @@ function buildPage(mode) {
   // Track message IDs we have already processed in this session
   var processedIds = {};
 
+  // '#7ec8ff' → '126,200,255' — lets the level badge derive its translucent
+  // background/border from the tier colour the leveling plugin stamps.
+  function lvRgb(hex) {
+    var h = String(hex || '').replace('#', '');
+    if (h.length === 3) h = h.replace(/./g, '$&$&');
+    var n = parseInt(h, 16);
+    if (isNaN(n)) return '255,209,102'; // legacy gold
+    return (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
+  }
+
   function handleIncomingMessage(msg) {
     // If we've already seen and rendered this exact message ID, ignore it completely
     if (processedIds[msg.id]) {
@@ -339,12 +368,21 @@ function buildPage(mode) {
     }
     nameEl.textContent = msg.username;
 
-    // Level badge (leveling plugin stamps msg.level) — sits between the
-    // username and the message separator. Toggleable via /overlay-levels.
+    // Level badge (leveling plugin stamps msg.level + msg.levelColor) — sits
+    // between the username and the message separator. Toggleable via
+    // /overlay-levels. The colour climbs the leveling tier ladder (gray →
+    // light blue → green → blue → orange → red at L100+); the CSS class keeps
+    // the legacy gold as a fallback for messages without a stamped colour.
     if (SHOW_LEVELS && msg.level != null) {
       var levelEl = document.createElement('span');
       levelEl.className = 'level-badge';
       levelEl.textContent = 'Lv ' + msg.level;
+      if (msg.levelColor) {
+        var rgb = lvRgb(msg.levelColor);
+        levelEl.style.cssText = 'color:' + msg.levelColor +
+          ';background:rgba(' + rgb + ',0.12)' +
+          ';border:1px solid rgba(' + rgb + ',0.35)';
+      }
       row.appendChild(levelEl);
     }
 
@@ -498,16 +536,16 @@ function init(context) {
   queue.onMessage(msg => {
     if (!msg) return;
 
-    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level } = msg;
+    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor } = msg;
     if (!message || !username) return;
 
     if (platform === 'youtube') {
-      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level);
+      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor);
       return;
     }
 
     if (platform === 'twitch') {
-      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level);
+      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor);
     }
   });
 }
