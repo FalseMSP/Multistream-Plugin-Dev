@@ -18,6 +18,9 @@ clipcurator/*.tsbuildinfo
 clipcurator/next-env.d.ts
 src/plugins/create-reward/rewards.json
 
+# chat-overlay persisted level-badge toggle (runtime state)
+src/plugins/zchat-overlay/settings.json
+
 # OAuth token files & runtime state (review W1: one `git add -A` away from
 # publishing OAuth refresh tokens)
 .twitch-tokens.json

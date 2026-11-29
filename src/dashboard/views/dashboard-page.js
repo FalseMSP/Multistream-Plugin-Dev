@@ -297,6 +297,25 @@ function buildDashboardPage() {
   .mod-btn.danger:hover { background: rgba(255,82,82,0.1); border-color: #ff5252; }
   .mod-btn.cancel { color: var(--muted); }
   .mod-close { position: absolute; top: 12px; right: 14px; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
+  /* XP admin row (leveling plugin — dispatches /xp-add /xp-set /xp-remove) */
+  .mod-xp {
+    margin-bottom: 18px; padding: 10px; border: 1px solid var(--border);
+    border-radius: 5px; background: var(--surface2);
+  }
+  .mod-xp-info {
+    font-size: 11px; font-family: var(--mono); color: #ffd166;
+    margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .mod-xp-controls { display: flex; gap: 6px; }
+  .mod-xp-input {
+    flex: 1; min-width: 0; padding: 7px 10px; border-radius: 5px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); font-size: 13px; font-family: var(--mono);
+  }
+  .mod-xp-btn {
+    flex-shrink: 0; width: 34px; padding: 7px 0; border-radius: 5px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); font-size: 14px; font-weight: 700; cursor: pointer;
+  }
+  .mod-xp-btn:hover { border-color: var(--muted); }
   /* ── Widget card ── */
   .widget-card {
     background: var(--surface); border: 1px solid var(--border);
@@ -706,6 +725,15 @@ function buildDashboardPage() {
     <button class="mod-close" id="mod-close">×</button>
     <h3 id="mod-username"></h3>
     <div class="mod-platform" id="mod-platform"></div>
+    <div class="mod-xp" id="mod-xp">
+      <div class="mod-xp-info" id="mod-xp-info">XP: loading…</div>
+      <div class="mod-xp-controls">
+        <input class="mod-xp-input" id="mod-xp-amount" type="number" min="0" step="1" placeholder="XP amount">
+        <button class="mod-xp-btn" id="mod-xp-add" title="Add XP">＋</button>
+        <button class="mod-xp-btn" id="mod-xp-set" title="Set absolute XP">≡</button>
+        <button class="mod-xp-btn" id="mod-xp-remove" title="Remove XP">−</button>
+      </div>
+    </div>
     <div class="mod-actions">
       <button class="mod-btn" id="mod-timeout-60">⏱ Timeout 60s</button>
       <button class="mod-btn" id="mod-timeout-600">⏱ Timeout 10 min</button>
@@ -1706,9 +1734,60 @@ function buildDashboardPage() {
     document.getElementById('mod-platform').textContent =
       (platform === 'youtube' ? '▶ YouTube' : '◆ Twitch') + ' · click an action below';
     modOverlay.classList.add('open');
+    loadModXp(username);
   }
 
   function closeModModal() { modOverlay.classList.remove('open'); }
+
+  // ── XP admin (leveling plugin) ─────────────────────────────────────────────
+  // The mod modal dispatches the leveling plugin's /xp-* slash commands via
+  // POST /dashboard/command — the exact path the command panel uses, so
+  // Discord and the dashboard share one implementation. xp-show fills the
+  // info line when the modal opens; ＋/≡/− add, set, or remove XP.
+
+  function stripMd(text) { return String(text).split('**').join(''); }
+
+  async function dispatchXpCommand(name, options) {
+    const resp = await fetch('/dashboard/command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, options }),
+    });
+    if (resp.status === 401) {
+      window.location.href = '/dashboard/login?redirect=' + encodeURIComponent('/dashboard');
+      return null;
+    }
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data || !data.ok) {
+      toast('⭐ XP command failed — ' + ((data && data.error) || ('HTTP ' + resp.status)), 'error');
+      return null;
+    }
+    return data.results || [];
+  }
+
+  async function loadModXp(username) {
+    const info = document.getElementById('mod-xp-info');
+    info.textContent = 'XP: loading…';
+    const results = await dispatchXpCommand('xp-show', { user: username });
+    // Only apply if the modal is still open on the same viewer.
+    if (modTarget.username !== username) return;
+    info.textContent = results && results.length
+      ? 'XP: ' + stripMd(results.join(' '))
+      : 'XP: no level data yet';
+  }
+
+  async function sendModXp(action) {
+    const amount = parseInt(document.getElementById('mod-xp-amount').value, 10);
+    if (!Number.isFinite(amount) || amount < 0) {
+      toast('⭐ Enter a whole XP amount first (≥ 0).', 'error');
+      return;
+    }
+    const results = await dispatchXpCommand('xp-' + action, { user: modTarget.username, amount: String(amount) });
+    if (results) {
+      toast('⭐ ' + stripMd(results.join(' ')), 'ok');
+      loadModXp(modTarget.username);
+    }
+  }
 
   async function sendModAction(action, duration) {
     closeModModal();
@@ -1750,6 +1829,9 @@ function buildDashboardPage() {
   document.getElementById('mod-timeout-600').addEventListener('click',  () => sendModAction('timeout', 600));
   document.getElementById('mod-timeout-3600').addEventListener('click', () => sendModAction('timeout', 3600));
   document.getElementById('mod-ban').addEventListener('click',          () => sendModAction('ban', 0));
+  document.getElementById('mod-xp-add').addEventListener('click',       () => sendModXp('add'));
+  document.getElementById('mod-xp-set').addEventListener('click',       () => sendModXp('set'));
+  document.getElementById('mod-xp-remove').addEventListener('click',    () => sendModXp('remove'));
   modOverlay.addEventListener('click', (e) => { if (e.target === modOverlay) closeModModal(); });
 
   // Escape closes the moderation modal. Command autocomplete keeps
