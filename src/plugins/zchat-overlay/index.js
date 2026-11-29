@@ -57,9 +57,9 @@ let msgId = Date.now();
 // dashboard chat column can produce identical emote segments — see that
 // module for the implementation.
 
-function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes) {
+function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level) {
   const segments = buildSegments(message, emotesTag, ytEmotes, thirdPartyEmotes);
-  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments };
+  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null };
 
   const list = state[platform];
   list.push(entry);
@@ -89,7 +89,9 @@ for (const platform of ['youtube', 'twitch']) {
       if (!last.length) { el.textContent = 'No messages yet.'; return; }
       el.innerHTML = last.map(m =>
         '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
-        '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>: ' + esc(m.message) + '</div>'
+        '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
+        (m.level ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
+        ': ' + esc(m.message) + '</div>'
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
     }).toString(),
   };
@@ -110,7 +112,9 @@ const combinedOpts = {
     if (!last.length) { el.textContent = 'No messages yet.'; return; }
     el.innerHTML = last.map(m =>
       '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
-      '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b> [' + esc(m.platform) + ']: ' + esc(m.message) + '</div>'
+      '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
+      (m.level ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
+      ' [' + esc(m.platform) + ']: ' + esc(m.message) + '</div>'
     ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
   }).toString(),
 };
@@ -189,6 +193,21 @@ function buildPage(mode) {
     text-shadow: 0 0 8px ${accentHex}88, 0 1px 3px rgba(0,0,0,0.9);
   }
 
+  /* Chat level badge (leveling plugin stamps msg.level) */
+  .level-badge {
+    flex-shrink: 0;
+    font-size: 0.68em;
+    font-weight: 700;
+    line-height: 1.4;
+    color: #ffd166;
+    background: rgba(255, 209, 102, 0.12);
+    border: 1px solid rgba(255, 209, 102, 0.35);
+    border-radius: 4px;
+    padding: 0 5px;
+    margin-top: 1px;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+  }
+
   .separator {
     flex-shrink: 0;
     color: rgba(255,255,255,0.4);
@@ -256,6 +275,15 @@ function buildPage(mode) {
       nameEl.style.textShadow = '0 0 8px ' + nameColor + '88, 0 1px 3px rgba(0,0,0,0.9)';
     }
     nameEl.textContent = msg.username;
+
+    // Level badge (leveling plugin stamps msg.level) — sits between the
+    // username and the message separator.
+    if (msg.level != null) {
+      var levelEl = document.createElement('span');
+      levelEl.className = 'level-badge';
+      levelEl.textContent = 'Lv ' + msg.level;
+      row.appendChild(levelEl);
+    }
 
     var sep = document.createElement('span');
     sep.className = 'separator';
@@ -366,16 +394,16 @@ function init(context) {
   queue.onMessage(msg => {
     if (!msg) return;
 
-    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes } = msg;
+    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level } = msg;
     if (!message || !username) return;
 
     if (platform === 'youtube') {
-      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes);
+      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level);
       return;
     }
 
     if (platform === 'twitch') {
-      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes);
+      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level);
     }
   });
 }
@@ -384,4 +412,8 @@ module.exports = {
   id: 'chat-overlay',
   init,
   async processMessage(msg) { return { message: msg }; },
+
+  // Pure page builder, exported for regression tests (test/leveling-colors
+  // vm-compiles the generated client script to catch template breakage).
+  buildPage,
 };

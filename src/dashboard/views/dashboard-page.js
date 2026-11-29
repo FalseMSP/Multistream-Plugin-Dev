@@ -205,6 +205,15 @@ function buildDashboardPage() {
     border-radius: 3px; padding: 1px 5px;
     flex-shrink: 0; align-self: center; white-space: nowrap;
   }
+  /* Chat level badge (leveling plugin stamps msg.level) */
+  .chat-level-badge {
+    font-size: 9px; font-family: var(--mono); font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #ffd166; background: rgba(255,209,102,0.10);
+    border: 1px solid rgba(255,209,102,0.35);
+    border-radius: 3px; padding: 1px 5px;
+    flex-shrink: 0; align-self: center; white-space: nowrap;
+  }
   .chat-platform-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; margin-top: 5px; }
   .chat-platform-dot.youtube { background: #FF0000; }
   .chat-platform-dot.twitch  { background: #9146FF; }
@@ -1349,6 +1358,15 @@ function buildDashboardPage() {
     nameBtn.style.color = nameColor;
     nameBtn.addEventListener('click', () => openModModal(msg.username, msg.platform));
     row.appendChild(nameBtn);
+
+    // Level badge (leveling plugin stamps msg.level) — sits between the
+    // username and the message separator.
+    if (msg.level != null) {
+      const levelBadge = document.createElement('span');
+      levelBadge.className = 'chat-level-badge';
+      levelBadge.textContent = 'Lv ' + msg.level;
+      row.appendChild(levelBadge);
+    }
 
     const sep = document.createElement('span');
     sep.className = 'chat-sep';
