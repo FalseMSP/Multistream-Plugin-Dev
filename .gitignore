@@ -24,6 +24,8 @@ src/plugins/create-reward/rewards.json
 client_secret.json
 .yt-points.json
 src/.secrets.json
+# pull-fragment persisted ledger (runtime state)
+src/plugins/pull-fragment/fragments.json
 
 # gd-queue persisted queue (runtime state)
 src/plugins/gd-queue/queue-state.json

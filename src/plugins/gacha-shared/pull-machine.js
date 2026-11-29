@@ -105,14 +105,28 @@ function createGachaMachine(cfg) {
     const isDud = item.rarity === 'dud';
     const videoFile = cfg.videoFor(item, rng);
     const iconPath = isDud ? null : `/gachaicons/${item.icon}/icon.png`;
-    return { videoFile, iconPath, rarity: item.rarity, label: item.label, isDud, redeem: item.redeem, user };
+    return {
+      videoFile, iconPath, rarity: item.rarity, label: item.label, isDud,
+      redeem: item.redeem, user,
+      // Owner-awarded items (e.g. Pull Fragment) grant something to a SPECIFIC
+      // viewer — they cannot be dispatched for an anonymous pull (issue #23).
+      needsOwner: !!item.needsOwner,
+    };
   }
 
-  function fireRedeems(items) {
+  function fireRedeems(items, { anonymous = false } = {}) {
     // Fire each item's associated redeem at reveal time (legacy behaviour:
     // exactly at the reveal timeout, attributed to that item's user).
     for (const item of items) {
       if (item.isDud || !item.redeem) continue;
+      // Anonymous pulls (YouTube like/sub events carry no username) must not
+      // award owner-required items — the reveal still plays, but the redeem
+      // is never dispatched, so the item is thrown away instead of being
+      // assigned to a placeholder name like "a viewer" (issue #23).
+      if (anonymous && item.needsOwner) {
+        doLog(`[${sectionId}] Discarding "${item.redeem}" — anonymous pull has no owner`);
+        continue;
+      }
       doLog(`[${sectionId}] Dispatching redeem "${item.redeem}" for ${item.user}`);
       cfg.dispatchRedeem({
         username:  item.user,
@@ -182,11 +196,11 @@ function createGachaMachine(cfg) {
                 // emitted at entry time — never re-emit it (a duplicate frame
                 // would restart the overlay's cell animations).
                 emitResults(p.items);
-                fireRedeems(p.items);
+                fireRedeems(p.items, { anonymous: p.anonymous });
               } else {
                 cfg.emit({ state: 'result', result: { rarity: p.item.rarity, label: p.item.label, user: p.user } });
                 emitResults([p.materialised]);
-                fireRedeems([p.materialised]);
+                fireRedeems([p.materialised], { anonymous: p.anonymous });
               }
             },
           },
@@ -234,14 +248,19 @@ function createGachaMachine(cfg) {
   /**
    * Queue or start a single pull. Mirrors legacy triggerPull: if a pull is
    * in progress (state != idle), the request is queued, else it starts now.
+   *
+   * `anonymous: true` marks pulls triggered by events with no username
+   * (YouTube like/sub pollers). The reveal still plays for the stream, but
+   * owner-required items (needsOwner) are discarded at reveal time instead
+   * of being awarded to a placeholder name (issue #23).
    */
-  function triggerPull({ user, isPremium = false }) {
+  function triggerPull({ user, isPremium = false, anonymous = false }) {
     if (m.state !== 'idle') {
-      queue.push({ user, isPremium });
+      queue.push({ user, isPremium, anonymous });
       doLog(`[${sectionId}] Pull queued for ${user} (${isPremium ? 'premium' : 'standard'}) | queue depth: ${queue.length}`);
       return;
     }
-    m.send('PULL', { pull: { user, isPremium } });
+    m.send('PULL', { pull: { user, isPremium, anonymous } });
   }
 
   /**
@@ -308,7 +327,7 @@ function createGachaMachine(cfg) {
       label: materialised.label,
       isDud: materialised.isDud,
     });
-    inflight = { user: p.user, isPremium: p.isPremium, item, materialised };
+    inflight = { user: p.user, isPremium: p.isPremium, anonymous: !!p.anonymous, item, materialised };
   }
 
   function beginGridInto(p) {
@@ -325,7 +344,7 @@ function createGachaMachine(cfg) {
       : user;
     doLog(`[${sectionId}] ${headerUser} grid pull (${isPremium ? 'premium' : 'standard'}) x${count}: ${items.map(i => i.label).join(', ')}`);
     cfg.emit({ state: 'grid', user: headerUser, items });
-    inflight = { user: headerUser, isPremium, items, headerUser };
+    inflight = { user: headerUser, isPremium, anonymous: !!p.anonymous, items, headerUser };
   }
 
   return { machine: m, triggerPull, triggerGridPull, roll, queueLength: () => queue.length };

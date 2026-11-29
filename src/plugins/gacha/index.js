@@ -36,7 +36,7 @@ const LOOT_TABLE = [
   { id: 'fah',              label: 'Fahhhhh',                       rarity: 'uncommon',  icon: 'fah',              odds:  5.00, premiumOdds: 5.00, redeem: 'Fah'                   },
   { id: 'screaming-chicken',label: 'Screaming Chicken',             rarity: 'uncommon',  icon: 'screaming-chicken',odds:  5.00, premiumOdds: 5.00, redeem: 'Chicken Scream'        },
   { id: 'vip',              label: 'VIP',                           rarity: 'uncommon',  icon: 'vip',              odds:  5.00, premiumOdds: 9.00, redeem: 'Vip'                   },
-  { id: 'pull-fragment',    label: 'Pull Fragment',                 rarity: 'uncommon',  icon: 'pull-fragment',    odds:  5.00, premiumOdds: 2.00, redeem: 'Pull Fragment'         },
+  { id: 'pull-fragment',    label: 'Pull Fragment',                 rarity: 'uncommon',  icon: 'pull-fragment',    odds:  5.00, premiumOdds: 2.00, redeem: 'Pull Fragment', needsOwner: true },
   { id: '1000-points',      label: '1000 Channel Points',           rarity: 'uncommon',  icon: '1000-points',      odds:  5.00, premiumOdds: 0.00, redeem: '1000 Channel Points'   },
   // Rare
   { id: 'premium-roll',     label: '1x Premium Roll',               rarity: 'rare',      icon: 'premium-roll',     odds:  3.00, premiumOdds: 0.00, redeem: '1x Premium Roll'       },
@@ -230,12 +230,14 @@ function _queueGiftedSub(user) {
 // separate products with different URLs and animations while sharing the
 // engine that was always secretly identical.
 
-function triggerPull({ user, isPremium = false }) {
+function triggerPull({ user, isPremium = false, anonymous = false }) {
   if (!_machine) {
     log.warn('[gacha] triggerPull before init — pull ignored');
     return;
   }
-  _machine.triggerPull({ user, isPremium });
+  // anonymous passthrough (see pull-machine.js): every current trigger here
+  // has a real user, but the machine honours the flag uniformly (issue #23).
+  _machine.triggerPull({ user, isPremium, anonymous });
 }
 
 function triggerGridPull({ user, count = 1, isPremium = false, users }) {
@@ -425,4 +427,5 @@ module.exports = {
   triggerGridPull,
   MAX_GRID_SIZE, // exported so premium-roll can compute batch counts
   onResult,     // exported so gacha-results widget can subscribe to pulls
+  LOOT_TABLE,   // exported so regression tests can assert owner-award flags (issue #23)
 };

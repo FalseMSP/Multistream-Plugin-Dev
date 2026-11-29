@@ -31,6 +31,18 @@ const FRAGMENTS_NEEDED = 3;
 // Matches the `redeem` field in LOOT_TABLE + the _fromGacha flag
 const FRAGMENT_REDEEM_TITLE = 'pull fragment';
 
+// Phantom usernames that anonymous gacha pulls used to award fragments to
+// (issue #23: YouTube like events carry no username, so the budget gacha
+// attributed the pull to the placeholder "a viewer" — a ledger entry that no
+// real viewer owns and that could even win a premium pull). Fragments
+// addressed to any of these are DISCARDED, never awarded.
+const PHANTOM_NAMES = new Set(['a viewer', 'viewer', 'someone', 'anonymous']);
+
+/** True when `user` is missing or a display placeholder, not a real viewer. */
+function _isPhantom(user) {
+  return !user || PHANTOM_NAMES.has(String(user).toLowerCase());
+}
+
 const DATA_FILE = path.resolve(__dirname, 'fragments.json');
 
 // ─── Persistence ─────────────────────────────────────────────────────────────
@@ -42,6 +54,15 @@ function _load() {
   try {
     if (fs.existsSync(DATA_FILE)) {
       _fragments = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+      // Heal the ledger: anonymous pulls used to award fragments to phantom
+      // names (issue #23). Drop those keys so they can't accumulate or win a
+      // premium pull after this fix.
+      const ghosts = Object.keys(_fragments).filter(k => PHANTOM_NAMES.has(k));
+      if (ghosts.length) {
+        for (const k of ghosts) delete _fragments[k];
+        _save();
+        log.info(`[pull-fragment] Removed ${ghosts.length} phantom entr(ies) from fragments.json: ${ghosts.join(', ')}`);
+      }
       log.info(`[pull-fragment] Loaded fragment counts for ${Object.keys(_fragments).length} viewer(s).`);
     }
   } catch (e) {
@@ -134,7 +155,16 @@ function _onRedeem(redeem) {
   const rawTitle = (redeem.title ?? redeem.reward?.title ?? '').trim().toLowerCase();
   if (rawTitle !== FRAGMENT_REDEEM_TITLE) return;
 
-  const user = redeem.user ?? redeem.username ?? 'someone';
+  // No `?? 'someone'` fallback here on purpose: a fragment with no owner is
+  // thrown away, never parked on a placeholder name (issue #23). The shared
+  // pull-machine already skips needsOwner redeems for anonymous pulls; this
+  // guard keeps the ledger safe even if a future dispatch path forgets.
+  const user = redeem.user ?? redeem.username;
+  if (_isPhantom(user)) {
+    log.info('[pull-fragment] Fragment discarded — anonymous gacha pull (no owner).');
+    return;
+  }
+
   const { newCount, triggered } = _awardFragment(user);
 
   if (triggered) {
