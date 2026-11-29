@@ -187,6 +187,26 @@ function buildDashboardPage() {
   .chat-feed::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
   .chat-msg { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; line-height: 1.45; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.03); }
   .chat-msg:last-child { border-bottom: none; }
+  /* First-chat-THIS-stream highlight (orange — issue #22). Dashboard-only:
+     purple (first ever) takes precedence, this only fires for returning
+     chatters on their first message of the current stream. */
+  .chat-msg--first-stream {
+    background: rgba(255, 122, 26, 0.10);
+    border-radius: 4px;
+    padding: 4px 6px;
+    border-bottom: 1px solid rgba(255, 122, 26, 0.20);
+    margin: 1px 0;
+  }
+  .chat-msg--first-stream .chat-text { color: #ffd9b3; }
+  .chat-msg--first-stream .chat-sep  { color: #FF8C1A; }
+  .chat-first-stream-badge {
+    font-size: 9px; font-family: var(--mono); font-weight: 700;
+    letter-spacing: 0.06em; text-transform: uppercase;
+    color: #FF8C1A; background: rgba(255,140,26,0.16);
+    border: 1px solid rgba(255,140,26,0.4);
+    border-radius: 3px; padding: 1px 5px;
+    flex-shrink: 0; align-self: center; white-space: nowrap;
+  }
   /* First-time chatter highlight */
   .chat-msg--first-timer {
     background: rgba(145, 70, 255, 0.10);
@@ -1343,7 +1363,11 @@ function buildDashboardPage() {
 
   function buildChatRow(msg) {
     const row = document.createElement('div');
-    row.className = 'chat-msg' + (msg.firstTimer ? ' chat-msg--first-timer' : '');
+    // Purple (first-ever) takes precedence over the orange this-stream banner
+    // (issue #22) — a message is never styled as both.
+    row.className = 'chat-msg' + (msg.firstTimer
+      ? ' chat-msg--first-timer'
+      : (msg.firstThisStream ? ' chat-msg--first-stream' : ''));
 
     const dot = document.createElement('span');
     dot.className = 'chat-platform-dot ' + msg.platform;
@@ -1354,7 +1378,9 @@ function buildDashboardPage() {
     nameBtn.textContent = msg.username;
     const nameColor = msg.firstTimer
       ? '#b084ff'
-      : (msg.color || PLATFORM_COLORS[msg.platform] || '#ffffff');
+      : (msg.firstThisStream
+        ? '#ffab5e'
+        : (msg.color || PLATFORM_COLORS[msg.platform] || '#ffffff'));
     nameBtn.style.color = nameColor;
     nameBtn.addEventListener('click', () => openModModal(msg.username, msg.platform));
     row.appendChild(nameBtn);
@@ -1395,6 +1421,13 @@ function buildDashboardPage() {
       const badge = document.createElement('span');
       badge.className = 'chat-first-timer-badge';
       badge.textContent = '✦ first chat';
+      row.appendChild(badge);
+    } else if (msg.firstThisStream) {
+      // Orange banner (issue #22) — first message of THIS stream from a
+      // returning chatter. Dashboard-only by design.
+      const badge = document.createElement('span');
+      badge.className = 'chat-first-stream-badge';
+      badge.textContent = '✦ first this stream';
       row.appendChild(badge);
     }
 
