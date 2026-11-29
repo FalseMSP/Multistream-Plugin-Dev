@@ -15,11 +15,16 @@
  * CHAT_OVERLAY_MAX_MESSAGES   — max messages kept on screen (default: 30)
  * CHAT_OVERLAY_FONT_SIZE      — base font size in px (default: 16)
  * CHAT_OVERLAY_WIDTH          — widget width in px   (default: 420)
+ * CHAT_OVERLAY_SHOW_LEVEL     — '0' hides the Lv badges (boot default only;
+ *                               the runtime toggle persists to settings.json)
  */
 
+const fs   = require('fs');
+const path = require('path');
 const { addRoute, registerSection, updateSection } = require('../../overlay-server');
 const dashboard = require('../../dashboard');
 const log   = require('../../logger');
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { buildSegments } = require('../../chat-emotes');
 
 // queue is injected via init(context) — see init() below.
@@ -53,6 +58,61 @@ const state = {
 // post-restart ids collide with pre-restart ones and drop messages.
 let msgId = Date.now();
 
+// ─── Level-badge toggle ───────────────────────────────────────────────────────
+//
+// The Lv badges come from the leveling plugin (msg.level). Operators can hide
+// them on the OBS overlays:
+//   • /overlay-levels mode:<show|hide> — Discord + dashboard command panel
+//   • CHAT_OVERLAY_SHOW_LEVEL=0        — boot default
+// The choice persists to settings.json (runtime state, gitignored) and rides
+// on every section payload (showLevels), so connected OBS pages flip live
+// without a browser-source refresh. The dashboard's own Live Chat column is
+// NOT affected by this toggle — it always shows badges.
+
+const SETTINGS_PATH = path.join(__dirname, 'settings.json');
+
+let _showLevels = (process.env.CHAT_OVERLAY_SHOW_LEVEL ?? '1') !== '0';
+
+function _loadSettings() {
+  try {
+    if (fs.existsSync(SETTINGS_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
+      if (typeof raw.showLevels === 'boolean') _showLevels = raw.showLevels;
+      log.info(`[chat-overlay] Level badges ${_showLevels ? 'shown' : 'hidden'} (loaded from settings.json).`);
+    }
+  } catch (e) {
+    log.error('[chat-overlay] Failed to load settings.json:', e.message);
+  }
+}
+
+function _saveSettings() {
+  try {
+    fs.writeFileSync(SETTINGS_PATH, JSON.stringify({ showLevels: _showLevels }, null, 2), 'utf8');
+  } catch (e) {
+    log.error('[chat-overlay] Failed to save settings.json:', e.message);
+  }
+}
+
+function getShowLevels() { return _showLevels; }
+
+/** Flip the badge toggle, persist it, and push it to every connected overlay page. */
+function setShowLevels(show) {
+  _showLevels = !!show;
+  _saveSettings();
+  _broadcastSections();
+  log.info(`[chat-overlay] Level badges ${_showLevels ? 'SHOWN' : 'HIDDEN'} on OBS overlays.`);
+}
+
+/** Re-send the current section data (messages + showLevels flag) to all clients. */
+function _broadcastSections() {
+  updateSection('chat-overlay-youtube',  { messages: state.youtube,  showLevels: _showLevels });
+  updateSection('chat-overlay-twitch',   { messages: state.twitch,   showLevels: _showLevels });
+  updateSection('chat-overlay-combined', { messages: state.combined, showLevels: _showLevels });
+}
+
+// settings.json wins over the env boot default when it exists.
+_loadSettings();
+
 // buildSegments/parseTwitchEmotesTag now live in ../../chat-emotes so the
 // dashboard chat column can produce identical emote segments — see that
 // module for the implementation.
@@ -64,11 +124,11 @@ function pushMessage(platform, username, message, color, emotesTag, ytEmotes, th
   const list = state[platform];
   list.push(entry);
   if (list.length > MAX_MESSAGES) list.splice(0, list.length - MAX_MESSAGES);
-  updateSection(`chat-overlay-${platform}`, { messages: list });
+  updateSection(`chat-overlay-${platform}`, { messages: list, showLevels: _showLevels });
 
   state.combined.push(entry);
   if (state.combined.length > MAX_MESSAGES) state.combined.splice(0, state.combined.length - MAX_MESSAGES);
-  updateSection('chat-overlay-combined', { messages: state.combined });
+  updateSection('chat-overlay-combined', { messages: state.combined, showLevels: _showLevels });
 }
 
 // ─── Overlay sections ────────────────────────────────────────────────────────
@@ -90,14 +150,14 @@ for (const platform of ['youtube', 'twitch']) {
       el.innerHTML = last.map(m =>
         '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
         '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
-        (m.level ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
+        ((data.showLevels !== false && m.level) ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
         ': ' + esc(m.message) + '</div>'
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
     }).toString(),
   };
   registerSection(`chat-overlay-${platform}`, widgetOpts);
   dashboard.registerWidget(`chat-overlay-${platform}`, widgetOpts);
-  updateSection(`chat-overlay-${platform}`, { messages: [] });
+  updateSection(`chat-overlay-${platform}`, { messages: [], showLevels: _showLevels });
 }
 
 const combinedOpts = {
@@ -113,14 +173,14 @@ const combinedOpts = {
     el.innerHTML = last.map(m =>
       '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
       '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
-      (m.level ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
+      ((data.showLevels !== false && m.level) ? '<span style="font-size:10px;color:#ffd166;background:rgba(255,209,102,0.12);border:1px solid rgba(255,209,102,0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>' : '') +
       ' [' + esc(m.platform) + ']: ' + esc(m.message) + '</div>'
     ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
   }).toString(),
 };
 registerSection('chat-overlay-combined', combinedOpts);
 dashboard.registerWidget('chat-overlay-combined', combinedOpts);
-updateSection('chat-overlay-combined', { messages: [] });
+updateSection('chat-overlay-combined', { messages: [], showLevels: _showLevels });
 
 // ─── HTML builder ─────────────────────────────────────────────────────────────
 
@@ -246,6 +306,9 @@ function buildPage(mode) {
   var COMBINED  = ${isCombined};
   var ACCENTS   = { youtube: '#FF0000', twitch: '#9146FF' };
   var TIMEOUT_MS = 20000; // 20 seconds per message
+  // Level-badge toggle (/overlay-levels). Boot default baked in; every
+  // section payload carries the current value so this flips live.
+  var SHOW_LEVELS = ${_showLevels};
 
   // Track message IDs we have already processed in this session
   var processedIds = {};
@@ -277,8 +340,8 @@ function buildPage(mode) {
     nameEl.textContent = msg.username;
 
     // Level badge (leveling plugin stamps msg.level) — sits between the
-    // username and the message separator.
-    if (msg.level != null) {
+    // username and the message separator. Toggleable via /overlay-levels.
+    if (SHOW_LEVELS && msg.level != null) {
       var levelEl = document.createElement('span');
       levelEl.className = 'level-badge';
       levelEl.textContent = 'Lv ' + msg.level;
@@ -350,6 +413,8 @@ function buildPage(mode) {
       try {
         var msg = JSON.parse(e.data);
         if (msg.type === 'section' && msg.id === SSE_ID && msg.data && Array.isArray(msg.data.messages)) {
+          // Pick up live toggle changes (/overlay-levels) before rendering.
+          if (typeof msg.data.showLevels === 'boolean') SHOW_LEVELS = msg.data.showLevels;
           // Process the messages array sequentially
           msg.data.messages.forEach(handleIncomingMessage);
         }
@@ -381,6 +446,45 @@ addRoute('/combined', (_req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(buildPage('combined'));
 });
+
+// ─── Slash command: /overlay-levels ───────────────────────────────────────────
+//
+// Admin toggle for the OBS level badges. Works on Discord and from the
+// dashboard command panel (both route through handleInteraction). Applies
+// live to every connected overlay page via the section payloads.
+
+const commandOverlayLevels = new SlashCommandBuilder()
+  .setName('overlay-levels')
+  .setDescription('Show or hide the Lv badges on the OBS chat overlays')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addStringOption(o =>
+    o.setName('mode')
+      .setDescription('Show or hide level badges')
+      .setRequired(true)
+      .addChoices(
+        { name: 'show', value: 'show' },
+        { name: 'hide', value: 'hide' },
+      ));
+
+async function handleInteraction(interaction) {
+  if (interaction.commandName !== 'overlay-levels') return false;
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const mode = (interaction.options.getString('mode') ?? '').toLowerCase();
+  if (mode !== 'show' && mode !== 'hide') {
+    await interaction.editReply('⚠️ mode must be "show" or "hide".');
+    return true;
+  }
+
+  setShowLevels(mode === 'show');
+  await interaction.editReply(
+    mode === 'show'
+      ? '✅ Level badges are now SHOWN on the OBS chat overlays — applies live, no refresh needed.'
+      : '✅ Level badges are now HIDDEN on the OBS chat overlays — applies live, no refresh needed.'
+  );
+  return true;
+}
 
 // ─── Plugin entry point ───────────────────────────────────────────────────────
 
@@ -416,4 +520,12 @@ module.exports = {
   // Pure page builder, exported for regression tests (test/leveling-colors
   // vm-compiles the generated client script to catch template breakage).
   buildPage,
+
+  // Level-badge toggle (also used by /overlay-levels)
+  setShowLevels,
+  getShowLevels,
+
+  // Admin slash command (Discord + dashboard command panel)
+  commands: [commandOverlayLevels],
+  handleInteraction,
 };

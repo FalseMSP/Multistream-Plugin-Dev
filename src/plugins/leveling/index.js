@@ -2,36 +2,74 @@
 /**
  * Plugin: leveling
  * ────────────────
- * Cross-platform viewer levels (Twitch + YouTube), driven by chat activity.
+ * Cross-platform viewer levels (Twitch + YouTube), driven by watching,
+ * chatting and donating.
  *
  * ── How viewers earn XP ───────────────────────────────────────────────────────
+ *   • +1 XP per WATCH minute while the stream is live. "Watching" is
+ *     chat-presence based: every 60 s tick, each viewer who sent a message
+ *     within the last ACTIVITY_WINDOW_MS (10 min) earns the minute's XP.
+ *     Neither Twitch IRC nor the YouTube poller expose true lurker presence,
+ *     so recent activity is the signal. ≈60 XP/hour for an active viewer.
  *   • +1 XP per chat message, rate-limited to one award per XP_COOLDOWN_MS
- *     (anti-spam: paste floods don't out-level lurkers).
+ *     (anti-spam: paste floods don't out-level lurkers). Up to 120 XP/hour.
  *   • Messages that start with "!" never earn XP — command spam shouldn't level.
+ *   • DONATIONS, deliberately substantial:
+ *       – Twitch bits:        +1 XP per bit   (100 bits ≈ $1 → 100 XP)
+ *       – YouTube super chat: +100 XP per currency unit ($5 → 500 XP)
+ *     ≈ $13 in donations ≈ one full linear level at any level.
  *
  * ── Level curve ──────────────────────────────────────────────────────────────
- *   Cumulative XP required to reach level L:  XP_REQ(L) = LEVEL_BASE * (L-1)^2
- *   Inverted:                                 level = floor(sqrt(xp / BASE)) + 1
- *   With LEVEL_BASE = 25:  L2 = 25 XP, L3 = 100, L4 = 225, L5 = 400 …
- *   i.e. ~25 chatty messages to hit level 2, then it ramps quadratically.
+ *   Piecewise, tuned so a viewer who watches + actively chats daily reaches
+ *   ~level 100 in about a YEAR and progress stays LINEAR after that
+ *   (another year ≈ another ~100 levels; donations shave weeks off):
+ *     L ≤ 10:   XP_REQ(L) = LEVEL_BASE * (L-1)^2   — fast early ramp, kept
+ *               identical to the original quadratic so existing viewers'
+ *               early progress is preserved exactly.
+ *     L > 10:   XP_REQ(L) = XP_REQ(10) + LINEAR_STEP * (L - 10)
+ *   With LEVEL_BASE = 25, RAMP_LEVELS = 10, LINEAR_STEP = 1300:
+ *     L10 = 2,025 · L11 = 3,325 · L100 = 119,025.
+ *   A reference day (5 h stream watched + ~1 message / 5 min) ≈ 360 XP, so
+ *   L100 lands around 330 reference days; every level past 10 forever costs
+ *   1300 XP ≈ 3.6 reference days.
  *
  * ── Display (issue #21) ──────────────────────────────────────────────────────
  *   Every message that passes through the pipeline is enriched with `level`,
  *   which the OBS chat overlay (zchat-overlay) and the dashboard Live Chat
- *   column render as a small badge next to the username. Nothing else needs
- *   to change for a new display surface: it just reads msg.level.
+ *   column render as a small badge next to the username. The OBS overlay's
+ *   badge can be hidden — see "Overlay toggle" below; the dashboard column
+ *   always shows it.
  *
  * ── Chat commands ────────────────────────────────────────────────────────────
  *   !level       — your current level + XP, and XP needed for the next level
  *   !level top   — top 5 viewers by level/XP
+ *
+ * ── Admin slash commands (Discord + dashboard command panel) ─────────────────
+ *   /xp-add    user:<name> amount:<int>  — add XP to a viewer
+ *   /xp-set    user:<name> amount:<int>  — set their absolute XP total (≥ 0)
+ *   /xp-remove user:<name> amount:<int>  — subtract XP (floors at 0)
+ *   /xp-show   user:<name>               — level + XP breakdown
+ *   Gated to ModerateMembers like /ban. The dashboard's moderation modal
+ *   embeds the same actions per user by dispatching these commands through
+ *   POST /dashboard/command.
+ *
+ * ── Overlay toggle ───────────────────────────────────────────────────────────
+ *   Level badges on the OBS chat overlays can be shown/hidden with the
+ *   /overlay-levels slash command (owned by the zchat-overlay plugin) or the
+ *   CHAT_OVERLAY_SHOW_LEVEL env boot default. The dashboard's own Live Chat
+ *   column is unaffected.
  *
  * ── Public API (for other plugins) ───────────────────────────────────────────
  *   const leveling = require('../leveling');
  *   leveling.getXp(username)        → number
  *   leveling.getLevel(username)     → number  (levelForXp(getXp(username)))
  *   leveling.addXp(username, n)     → number  (new XP total)
+ *   leveling.setXp(username, total) → number  (absolute set, ≥ 0)
+ *   leveling.removeXp(username, n)  → number  (subtract, floors at 0)
  *   leveling.levelForXp(xp)         → number
  *   leveling.xpForLevel(level)      → number  (cumulative XP needed)
+ *   leveling.tickWatchXp(nowMs)     → number  (# viewers awarded this tick;
+ *                                             exported for tests/manual runs)
  *   leveling.onLevelUp(fn)          — fn(username, newLevel); see note below
  *
  *   onLevelUp fires only for level-ups detected live during this process
@@ -46,7 +84,10 @@
 const fs   = require('fs');
 const path = require('path');
 const log  = require('../../logger');
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const commandsList = require('../commands-list');
+const queue        = require('../../queue');
+const streamInfo   = require('../../stream-info');
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -56,8 +97,29 @@ const XP_PER_MESSAGE = 1;
 /** Minimum interval between two XP awards for the same viewer (anti-spam). */
 const XP_COOLDOWN_MS = 30 * 1000;
 
-/** Quadratic level-curve base: XP_REQ(L) = LEVEL_BASE * (L-1)^2. */
+/** XP awarded per watch tick (one minute of watched stream) per active viewer. */
+const WATCH_XP_PER_MINUTE = 1;
+
+/** How often watch XP ticks. */
+const WATCH_TICK_MS = 60 * 1000;
+
+/** A viewer keeps earning watch XP for this long after their last chat message. */
+const ACTIVITY_WINDOW_MS = 10 * 60 * 1000;
+
+/** XP per Twitch bit (100 bits ≈ $1 → 100 XP). */
+const XP_PER_BIT = 1;
+
+/**
+ * XP per YouTube super-chat currency unit. Parity with bits: $1 ≈ 100 XP.
+ * `amount` is assumed to be in MAJOR currency units (5 = $5), whether the
+ * emitter passes a number or a string like "US$5.00" — digits are parsed out.
+ */
+const XP_PER_CURRENCY_UNIT = 100;
+
+/** Level curve: quadratic ramp up to RAMP_LEVELS, then linear forever. */
 const LEVEL_BASE = 25;
+const RAMP_LEVELS = 10;
+const LINEAR_STEP = 1300;
 
 const CMD_LEVEL     = /^!level(?:\s+(top))?\s*$/i;
 
@@ -74,20 +136,34 @@ const _xp = new Map();
 /** @type {Map<string, number>} lowercase username → last XP-award timestamp */
 const _xpCooldowns = new Map();
 
+/** @type {Map<string, number>} lowercase username → last chat-message timestamp (watch-presence signal) */
+const _lastSeen = new Map();
+
 /** @type {Array<(username: string, newLevel: number) => void>} */
 const _levelUpListeners = [];
 
 // ─── Level math ───────────────────────────────────────────────────────────────
 
-/** Cumulative XP required to reach `level`. Level 1 needs 0. */
+/**
+ * Cumulative XP required to reach `level`. Level 1 needs 0.
+ * Quadratic ramp for the first RAMP_LEVELS levels (fast early progress,
+ * identical to the original curve), then linear forever — see the header
+ * for the tuning math behind the 1-year ≈ L100 target.
+ */
 function xpForLevel(level) {
   const l = Math.max(1, Math.floor(level));
-  return LEVEL_BASE * (l - 1) * (l - 1);
+  if (l <= RAMP_LEVELS) return LEVEL_BASE * (l - 1) * (l - 1);
+  return xpForLevel(RAMP_LEVELS) + LINEAR_STEP * (l - RAMP_LEVELS);
 }
 
 /** Level a viewer with `xp` total XP currently sits at (min 1). */
 function levelForXp(xp) {
-  return Math.floor(Math.sqrt(Math.max(0, xp) / LEVEL_BASE)) + 1;
+  const x = Math.max(0, Math.floor(xp));
+  const rampXp = xpForLevel(RAMP_LEVELS); // 2025 with the default constants
+  if (x <= rampXp) {
+    return Math.min(Math.floor(Math.sqrt(x / LEVEL_BASE)) + 1, RAMP_LEVELS);
+  }
+  return RAMP_LEVELS + Math.floor((x - rampXp) / LINEAR_STEP);
 }
 
 // ─── Persistence ──────────────────────────────────────────────────────────────
@@ -147,6 +223,71 @@ function _awardXp(key, amount) {
     }
   }
   return next;
+}
+
+// ─── Watch XP (presence tick) ─────────────────────────────────────────────────
+
+/**
+ * One watch tick: award WATCH_XP_PER_MINUTE to every viewer whose last chat
+ * message is inside the activity window — but only while the stream is
+ * actually live. Twitch IRC and the YouTube poller give no lurker presence,
+ * so recent chat activity is the "still watching" signal; the 10-minute
+ * window lets a viewer accrue watch XP between messages without rewarding
+ * someone who popped in once yesterday.
+ *
+ * Exported so tests (and manual runs) can drive ticks deterministically.
+ * @param {number} [nowMs] Override "now" (ms epoch) — used by tests.
+ * @returns {number} how many viewers were awarded this tick
+ */
+function tickWatchXp(nowMs = Date.now()) {
+  const snap = streamInfo.getSnapshot?.();
+  if (!snap?.isLive) return 0;
+
+  let awarded = 0;
+  for (const [key, last] of _lastSeen) {
+    if (nowMs - last > ACTIVITY_WINDOW_MS) {
+      // Long past the window — they've stopped "watching". Prune so the map
+      // doesn't grow forever and re-entry starts fresh on their next message.
+      _lastSeen.delete(key);
+      continue;
+    }
+    _awardXp(key, WATCH_XP_PER_MINUTE);
+    awarded++;
+  }
+  return awarded;
+}
+
+// ─── Donation XP ──────────────────────────────────────────────────────────────
+
+/**
+ * XP for a Twitch bits cheer. `amount` is the bit count straight from the
+ * EventSub channel.cheer payload (see twitch.js — the sole bits entry point,
+ * which also feeds gacha).
+ */
+function _bitsToXp(amount) {
+  const bits = Math.floor(Number(amount) || 0);
+  return bits > 0 ? bits * XP_PER_BIT : 0;
+}
+
+/**
+ * XP for a YouTube super chat. `amount` may arrive as a number (5) or a
+ * formatted string ("US$5.00", "$5.00") depending on the emitter — parse the
+ * digits and treat them as major currency units (see XP_PER_CURRENCY_UNIT).
+ */
+function _superchatToXp(amount) {
+  if (amount == null) return 0;
+  const value = parseFloat(String(amount).replace(/[^0-9.]/g, ''));
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value * XP_PER_CURRENCY_UNIT);
+}
+
+/** Grant donation XP and log it. Returns the XP granted (0 if none). */
+function _grantDonationXp(platform, type, username, xp) {
+  if (xp <= 0 || !username) return 0;
+  const key = String(username).toLowerCase();
+  _awardXp(key, xp);
+  log.info(`[leveling] ${type} donation XP: ${username} (${platform}) +${xp} XP → ${_xp.get(key)}`);
+  return xp;
 }
 
 // ─── Chat formatting helpers ─────────────────────────────────────────────────
@@ -218,11 +359,24 @@ function onChatReady(chatReply) {
  * through untouched.
  */
 async function processMessage(msg) {
+  // ── YouTube super chat (synthetic event, flows through onMessage) ──────────
+  // stream-events consumes these for the event feed; we grant the donation XP
+  // here and pass the message through untouched (no level stamp needed — the
+  // event feed renders it, not chat).
+  if (msg?.type === 'superchat') {
+    _grantDonationXp(msg.platform, 'superchat', msg.username, _superchatToXp(msg.amount));
+    return { message: msg };
+  }
+
   if (!msg || typeof msg.message !== 'string' || !msg.message) return { message: msg };
 
   const username = (msg.username ?? msg.author ?? 'unknown').toLowerCase();
   const text     = msg.message.trim();
   const level    = levelForXp(_xp.get(username) ?? 0);
+
+  // Mark presence for the watch-XP tick (only real chat counts — command
+  // spam keeps them "present" but never earns message XP directly).
+  _lastSeen.set(username, Date.now());
 
   // ── Commands: answered below (or by another plugin); never earn XP ────────
   if (text.startsWith('!')) {
@@ -281,6 +435,32 @@ function addXp(username, amount) {
   return _awardXp(key, n);
 }
 
+/**
+ * Set a viewer's absolute XP total (admin action). Lowering XP silently
+ * down-levels (no announcement — only live level-UPS announce).
+ * @returns {number} new XP total
+ */
+function setXp(username, total) {
+  const key = String(username ?? '').toLowerCase();
+  if (!key) return 0;
+  const target = Math.max(0, Math.floor(Number(total) || 0));
+  const delta  = target - (_xp.get(key) ?? 0);
+  if (delta === 0) return getXp(key);
+  return _awardXp(key, delta);
+}
+
+/**
+ * Subtract XP from a viewer (admin action). Floors at 0.
+ * @returns {number} new XP total
+ */
+function removeXp(username, amount) {
+  const key = String(username ?? '').toLowerCase();
+  const n   = Math.max(0, Math.floor(Number(amount) || 0));
+  if (!key || !n) return getXp(key);
+  const current = _xp.get(key) ?? 0;
+  return _awardXp(key, -Math.min(n, current));
+}
+
 /** Subscribe to live level-ups: fn(username, newLevel). */
 function onLevelUp(fn) {
   if (typeof fn === 'function') _levelUpListeners.push(fn);
@@ -292,8 +472,129 @@ function offLevelUp(fn) {
   if (idx !== -1) _levelUpListeners.splice(idx, 1);
 }
 
-function init() {
+function init(context) {
   _loadLevels();
+
+  // ── Twitch bits → donation XP ──────────────────────────────────────────────
+  // Bits arrive via queue.pushDonation (EventSub channel.cheer, see twitch.js).
+  // Subs/resubs/subgifts deliberately grant nothing — "donating" means bits
+  // and super chats; add subscription XP here if that changes.
+  const q = context?.queue ?? queue;
+  if (q?.onDonation) {
+    q.onDonation(donation => {
+      if (!donation || donation.type !== 'bits') return;
+      _grantDonationXp(
+        donation.platform, 'bits', donation.username, _bitsToXp(donation.amount)
+      );
+    });
+  }
+
+  // ── Watch XP tick ──────────────────────────────────────────────────────────
+  // One minute of watched stream = WATCH_XP_PER_MINUTE for every viewer who
+  // chatted within the activity window. unref'd so test processes can exit.
+  const timer = setInterval(() => {
+    try { tickWatchXp(); } catch (e) { log.error('[leveling] watch tick error:', e.message); }
+  }, WATCH_TICK_MS);
+  timer.unref?.();
+}
+
+// ─── Admin slash commands ─────────────────────────────────────────────────────
+//
+// Usable from Discord (ModerateMembers-gated, same as /ban) AND from the
+// dashboard: the command panel builds forms from the exported command meta,
+// and the moderation modal dispatches these same commands per user via
+// POST /dashboard/command → discord.dispatchCommand → handleInteraction.
+
+const XP_PLATFORM_HINT = 'XP totals are shared across Twitch and YouTube (one level per person).';
+
+function _xpAdminReply(commandName, username, amount) {
+  const key    = String(username ?? '').toLowerCase();
+  const curXp  = getXp(key);
+  const curLvl = levelForXp(curXp);
+
+  switch (commandName) {
+    case 'xp-add':
+      addXp(key, amount);
+      return `⭐ Added ${_fmtNum(amount)} XP to **${username}** — now ${_fmtNum(getXp(key))} XP (level ${levelForXp(getXp(key))}).`;
+    case 'xp-remove': {
+      const removed = curXp - removeXp(key, amount);
+      return `⭐ Removed ${_fmtNum(removed)} XP from **${username}** — now ${_fmtNum(getXp(key))} XP (level ${levelForXp(getXp(key))}).`;
+    }
+    case 'xp-set':
+      setXp(key, amount);
+      return `⭐ Set **${username}**: ${_fmtNum(curXp)} → ${_fmtNum(getXp(key))} XP (level ${levelForXp(getXp(key))}).`;
+    case 'xp-show': {
+      const nextLevel = curLvl + 1;
+      const needed    = xpForLevel(nextLevel) - curXp;
+      return `⭐ **${username}**: level ${curLvl} · ${_fmtNum(curXp)} XP · ${_fmtNum(needed)} XP to L${nextLevel}`;
+    }
+    default:
+      return `⚠️ Unknown XP command: /${commandName}`;
+  }
+}
+
+function _xpAmountOption(description, required = true) {
+  return o => o.setName('amount')
+    .setDescription(description)
+    .setMinValue(0)
+    .setRequired(required);
+}
+
+const commandXpAdd = new SlashCommandBuilder()
+  .setName('xp-add')
+  .setDescription('Add XP to a viewer (admin)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addStringOption(o => o.setName('user').setDescription('Username').setRequired(true))
+  .addIntegerOption(_xpAmountOption('XP to add'));
+
+const commandXpSet = new SlashCommandBuilder()
+  .setName('xp-set')
+  .setDescription('Set a viewer\u2019s absolute XP total (admin)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addStringOption(o => o.setName('user').setDescription('Username').setRequired(true))
+  .addIntegerOption(_xpAmountOption('Absolute XP total (0 allowed)'));
+
+const commandXpRemove = new SlashCommandBuilder()
+  .setName('xp-remove')
+  .setDescription('Remove XP from a viewer (admin)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addStringOption(o => o.setName('user').setDescription('Username').setRequired(true))
+  .addIntegerOption(_xpAmountOption('XP to remove'));
+
+const commandXpShow = new SlashCommandBuilder()
+  .setName('xp-show')
+  .setDescription("Look up a viewer's level and XP (admin)")
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addStringOption(o => o.setName('user').setDescription('Username').setRequired(true));
+
+async function handleInteraction(interaction) {
+  const name = interaction.commandName;
+  if (!['xp-add', 'xp-set', 'xp-remove', 'xp-show'].includes(name)) return false;
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const user   = interaction.options.getString('user');
+  const amount = interaction.options.getInteger('amount');
+
+  if (!user) {
+    await interaction.editReply('⚠️ No username provided.');
+    return true;
+  }
+  if (name !== 'xp-show') {
+    if (amount == null || Number.isNaN(amount) || amount < 0 || (name !== 'xp-set' && amount === 0)) {
+      await interaction.editReply('⚠️ Invalid amount — provide a positive whole number (0 is only valid for /xp-set).');
+      return true;
+    }
+  }
+
+  const reply = _xpAdminReply(name, user, amount);
+  if (name !== 'xp-show') log.info(`[leveling] /${name} user=${user} amount=${amount} by ${interaction.user?.tag ?? 'dashboard'}`);
+  // The dashboard mod modal shows the xp-show reply verbatim — keep the
+  // platform hint for the mutating commands only.
+  await interaction.editReply(
+    name === 'xp-show' ? reply : `${reply}\n(${XP_PLATFORM_HINT})`
+  );
+  return true;
 }
 
 // ─── Exports ──────────────────────────────────────────────────────────────────
@@ -309,8 +610,15 @@ module.exports = {
   getXp,
   getLevel,
   addXp,
+  setXp,
+  removeXp,
   levelForXp,
   xpForLevel,
+  tickWatchXp,
   onLevelUp,
   offLevelUp,
+
+  // Admin slash commands (Discord + dashboard command panel)
+  commands: [commandXpAdd, commandXpSet, commandXpRemove, commandXpShow],
+  handleInteraction,
 };
