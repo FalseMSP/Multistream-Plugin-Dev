@@ -70,7 +70,7 @@ function updateWidget(id, data) {
  *   chat-overlay-<platform>   — per-platform feed
  *   chat-overlay-combined     — cross-platform interleaved feed
  *
- * @param {{ platform: string, username: string, message: string, id?: *, firstTimer?: boolean }} msg
+ * @param {{ platform: string, username: string, message: string, id?: *, firstTimer?: boolean, firstThisStream?: boolean }} msg
  */
 function pushChatMessage(msg) {
   const widgetId = `chat-overlay-${msg.platform}`;

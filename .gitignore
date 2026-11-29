@@ -1,5 +1,6 @@
 .env
 src/plugins/zfirst-time-chatter/seen.json
+src/plugins/zfirst-time-chatter/session.json
 package-lock.json
 
 # ClipCurator (Next.js app)
