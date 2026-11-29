@@ -23,6 +23,8 @@
  */
 
 const log = require('./logger');
+// Dependency-free (fs/path/logger only — no cycle back into the queue).
+const bannedUsers = require('./banned-users');
 // Lazy-required to avoid circular dependency (plugins → queue → plugins).
 // Safe because pushMessage is only called after all modules have loaded.
 let _runPipeline = null;
@@ -100,6 +102,18 @@ function _dispatch(handlers, payload, label) {
  */
 async function pushMessage(msg) {
   log.debug(`[queue] message | ${msg.platform} | ${msg.username}: ${msg.message}`);
+
+  // Chat-activity auto-unban (banned-users registry): a message from a
+  // still-marked viewer that arrives well after the ban is proof the
+  // platform-side ban is gone (or the mark was a bad guess) — lift it
+  // BEFORE the pipeline and dispatch so this very message flows normally
+  // everywhere. noteChat is a no-op unless the name is marked; guarded so
+  // a registry failure can never break message flow.
+  try {
+    bannedUsers.noteChat(msg.username, msg.platform);
+  } catch (err) {
+    log.error('[queue] auto-unban check failed:', err?.message ?? err);
+  }
 
   const { finalMsg, sideEffects } = await _getPipeline()(msg);
 

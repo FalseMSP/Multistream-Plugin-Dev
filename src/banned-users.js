@@ -38,6 +38,14 @@
  *     drops their future messages: the OBS overlay shows NO trace of a
  *     banned viewer.
  *
+ * The registry also self-heals (noteChat): queue.pushMessage reports every
+ * chat, and a message from a still-marked viewer that arrives well after
+ * the ban lifts the mark — a banned viewer cannot chat, so continuing chat
+ * is proof the platform-side ban is gone (a Twitch UI unban) or the mark
+ * was a bad guess (the YouTube watcher's deletion heuristics). Messages
+ * still in flight when the ban lands are protected by a grace window and
+ * never undo a fresh ban; BAN_AUTO_UNBAN_ON_CHAT=0 turns the behaviour off.
+ *
  * Matching is by lowercase username (person-level, not per-platform): the
  * dashboard modal bans one platform, but a banned troublemaker disappears
  * under that name everywhere. Timeouts carry a TTL so `isBanned` flips back
@@ -56,6 +64,13 @@ const log = require('./logger');
 // Direct-call + IRC-echo duplicate window (see markBanned). Env-tunable so
 // tests can shrink it instead of sleeping five seconds.
 const PAIR_WINDOW_MS = parseInt(process.env.BAN_PAIR_WINDOW_MS ?? '5000', 10);
+
+// Chat-activity auto-unban (see noteChat). Env-tunable: the toggle lets an
+// operator turn the behaviour off entirely; the grace window (default 2 min)
+// must outlast the platform delivery lag (YouTube lanes poll ~30 s) so
+// messages the viewer sent BEFORE the ban never lift the ban they caused.
+const AUTO_UNBAN_ON_CHAT  = (process.env.BAN_AUTO_UNBAN_ON_CHAT ?? '1') !== '0';
+const AUTO_UNBAN_GRACE_MS = parseInt(process.env.BAN_AUTO_UNBAN_GRACE_MS ?? '120000', 10);
 
 const BANS_FILE = path.join(__dirname, 'bans.json');
 
@@ -188,6 +203,50 @@ function listBanned() {
   return [..._bans.values()];
 }
 
+// ─── Chat-activity auto-unban (self-heal) ─────────────────────────────────────
+
+/**
+ * Observe that `username` just chatted on `platform`. A ban's whole job is
+ * to stop the viewer chatting — if their messages keep arriving anyway, the
+ * mark no longer reflects reality: the platform-side ban was lifted (a
+ * Twitch UI unban, an unlisted mod action) or it was a bad guess (the
+ * YouTube watcher's deletion heuristics). Lift the stale ban so suppression
+ * stops and the viewer is treated normally again.
+ *
+ * Guards, in order:
+ *   • disabled entirely by BAN_AUTO_UNBAN_ON_CHAT=0;
+ *   • unknown name or not currently banned → nothing to lift;
+ *   • grace window (BAN_AUTO_UNBAN_GRACE_MS, default 120 000 ms): messages
+ *     the viewer sent BEFORE the ban are still in flight when it lands —
+ *     on YouTube up to a poll interval later — and must never lift the ban
+ *     they caused. Only chat arriving after the window counts as evidence;
+ *   • platform guard: keys are person-level names shared across platforms,
+ *     so only chat on the platform that banned proves THAT ban lifted.
+ *     Entries stored without a platform lift on chat from any platform.
+ *
+ * Called from queue.pushMessage for every chat message, BEFORE the plugin
+ * pipeline and consumer dispatch — the message that lifts the ban then
+ * flows normally everywhere (overlay door check passes, dashboard renders
+ * it unstamped).
+ *
+ * @param {string} username  display-cased or lowercased — normalised here
+ * @param {string} [platform] 'twitch' | 'youtube'
+ * @returns {boolean} true ONLY if a ban was actually lifted (fires onUnban)
+ */
+function noteChat(username, platform) {
+  if (!AUTO_UNBAN_ON_CHAT) return false;
+  const name = String(username ?? '').toLowerCase();
+  if (!name || !isBanned(name)) return false; // isBanned prunes lapsed timeouts
+  const entry = _bans.get(name);
+  if (Date.now() - entry.at < AUTO_UNBAN_GRACE_MS) return false; // still in flight
+  if (entry.platform && platform && entry.platform !== platform) return false;
+  log.info(
+    `[bans] ${name} chatted ${Math.round((Date.now() - entry.at) / 1000)}s after ` +
+    `being banned${entry.bannedBy ? ` (by ${entry.bannedBy})` : ''} — lifting stale ban`,
+  );
+  return markUnbanned(name);
+}
+
 // ─── Listener registration (leveling.onLevelUp pattern) ──────────────────────
 
 function onBan(fn)   { _banListeners.add(fn); }
@@ -203,6 +262,7 @@ module.exports = {
   isBanned,
   getBan,
   listBanned,
+  noteChat,
   onBan,
   offBan,
   onUnban,
