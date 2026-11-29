@@ -27,3 +27,9 @@ src/.secrets.json
 
 # gd-queue persisted queue (runtime state)
 src/plugins/gd-queue/queue-state.json
+
+# leveling persisted XP (runtime state)
+src/plugins/leveling/levels.json
+
+# user-colors persisted assignments (runtime state)
+src/plugins/user-colors/colors.json

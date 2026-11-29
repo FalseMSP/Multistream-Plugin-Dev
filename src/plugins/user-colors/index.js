@@ -1,0 +1,337 @@
+'use strict';
+/**
+ * Plugin: user-colors
+ * ───────────────────
+ * Per-viewer chat name colors (issue #20), covering BOTH platforms:
+ *   • Twitch users keep their native Twitch color when they have one.
+ *   • Everyone else (all of YouTube, Twitch users whose IRC color tag is
+ *     empty) gets a RANDOM color by default, drawn from Twitch's own default
+ *     chat palette. The pick is persisted per viewer so it stays stable
+ *     across messages, sessions and restarts — same behaviour as Twitch,
+ *     which assigns each viewer a deterministic default color.
+ *   • "!color <name>" lets any viewer pick a color explicitly. A chosen
+ *     color overrides the platform-native one.
+ *
+ * ── Chat commands ────────────────────────────────────────────────────────────
+ *   !color            — list the available colors (+ your current one)
+ *   !color <name>     — set your color, e.g. "!color hot pink" / "!color coral"
+ *
+ * ── Color resolution (per message, in pipeline order) ────────────────────────
+ *   1. viewer's persisted CHOSEN color      (set via !color)
+ *   2. viewer's persisted RANDOM default    (assigned on first sight)
+ *   3. platform-native color                (Twitch IRC color tag)
+ *   4. brand-new viewer                     → persist a random palette pick
+ *   The resolved hex is written onto msg.color so every consumer (OBS chat
+ *   overlay, dashboard chat column, Discord mirror) sees one consistent color.
+ *
+ * ── Palette ──────────────────────────────────────────────────────────────────
+ *   The 15 default Twitch chat colors (the ones Twitch offers users without
+ *   Turbo), keyed by lowercase-hyphenated names:
+ *   blue, blue-violet, cadet-blue, chocolate, coral, dodger-blue, firebrick,
+ *   goldenrod, green, hot-pink, orange-red, red, sea-green, spring-green,
+ *   yellow-green.
+ *
+ * ── Public API (for other plugins) ───────────────────────────────────────────
+ *   const colors = require('../user-colors');
+ *   colors.getColor(username)        → hex string | null  (persisted color)
+ *   colors.setColor(username, name)  → boolean            (false = unknown name)
+ *   colors.resolveColor(username, nativeColor) → hex      (assigns a default if needed)
+ *   colors.getPalette()              → [{ name, title, hex }]
+ *
+ * ── Persistence ──────────────────────────────────────────────────────────────
+ *   src/plugins/user-colors/colors.json
+ *     { "<lowercase username>": { "color": "#FF4500", "source": "chosen" | "random" } }
+ *   Debounced save (same pattern as yt-points); gitignored as runtime state.
+ */
+
+const fs   = require('fs');
+const path = require('path');
+const log  = require('../../logger');
+const commandsList = require('../commands-list');
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+
+/**
+ * The 15 default Twitch chat colors, in Twitch settings order. Keys are the
+ * lowercased, hyphenated names accepted by !color; `title` is how they are
+ * shown back to the user.
+ */
+const PALETTE = [
+  { name: 'blue',          title: 'Blue',          hex: '#0000FF' },
+  { name: 'blue-violet',   title: 'Blue Violet',   hex: '#8A2BE2' },
+  { name: 'cadet-blue',    title: 'Cadet Blue',    hex: '#5F9EA0' },
+  { name: 'chocolate',     title: 'Chocolate',     hex: '#D2691E' },
+  { name: 'coral',         title: 'Coral',         hex: '#FF7F50' },
+  { name: 'dodger-blue',   title: 'Dodger Blue',   hex: '#1E90FF' },
+  { name: 'firebrick',     title: 'Firebrick',     hex: '#B22222' },
+  { name: 'goldenrod',     title: 'Golden Rod',    hex: '#DAA520' },
+  { name: 'green',         title: 'Green',         hex: '#008000' },
+  { name: 'hot-pink',      title: 'Hot Pink',      hex: '#FF69B4' },
+  { name: 'orange-red',    title: 'Orange Red',    hex: '#FF4500' },
+  { name: 'red',           title: 'Red',           hex: '#FF0000' },
+  { name: 'sea-green',     title: 'Sea Green',     hex: '#2E8B57' },
+  { name: 'spring-green',  title: 'Spring Green',  hex: '#00FF7F' },
+  { name: 'yellow-green',  title: 'Yellow Green',  hex: '#ADFF2F' },
+];
+
+/** Palette name → palette entry, for O(1) lookup. */
+const _paletteByKey = new Map(PALETTE.map(c => [c.name, c]));
+
+const CMD_COLOR          = /^!color\s*$/i;
+const CMD_COLOR_SET      = /^!color\s+(.+)$/i;
+const HEX_RE             = /^#[0-9a-f]{6}$/i;
+
+// Resolve against THIS file's directory, not the process cwd (same review-W3
+// fix as yt-points): launching the bot elsewhere must not fork a second
+// empty colors.json.
+const COLORS_FILE = path.join(__dirname, 'colors.json');
+
+const YT_MSG_MAX = 200; // hard YouTube liveChatMessages.insert cap
+
+// ─── State ────────────────────────────────────────────────────────────────────
+
+/**
+ * @typedef {Object} ColorEntry
+ * @property {string} color   hex color
+ * @property {'chosen'|'random'} source  how the color was decided
+ */
+/** @type {Map<string, ColorEntry>} lowercase username → persisted color */
+const _colors = new Map();
+
+// ─── Persistence ──────────────────────────────────────────────────────────────
+
+let _saveTimer = null;
+
+/** Persist color assignments to disk (debounced — batches rapid changes). */
+function _scheduleSave() {
+  if (_saveTimer) return;
+  _saveTimer = setTimeout(() => {
+    _saveTimer = null;
+    try {
+      fs.writeFileSync(COLORS_FILE, JSON.stringify(Object.fromEntries(_colors), null, 2));
+    } catch (err) {
+      log.error('[user-colors] Failed to save colors:', err.message);
+    }
+  }, 2000); // write at most once every 2 s
+}
+
+/** Load color assignments from disk on startup. */
+function _loadColors() {
+  if (!fs.existsSync(COLORS_FILE)) return;
+  try {
+    const data = JSON.parse(fs.readFileSync(COLORS_FILE, 'utf8'));
+    for (const [username, entry] of Object.entries(data)) {
+      if (entry && typeof entry.color === 'string' && HEX_RE.test(entry.color)) {
+        _colors.set(username.toLowerCase(), {
+          color:  entry.color.toUpperCase(),
+          source: entry.source === 'chosen' ? 'chosen' : 'random',
+        });
+      }
+    }
+    log.info(`[user-colors] Loaded ${_colors.size} color assignment(s) from ${COLORS_FILE}`);
+  } catch (err) {
+    log.warn('[user-colors] Could not read colors file:', err.message);
+  }
+}
+
+// ─── Chat formatting helpers ─────────────────────────────────────────────────
+
+/** Slice without splitting surrogate pairs (emoji) at the boundary. */
+function _safeSlice(str, max) {
+  return String(str).slice(0, max).replace(/[\uD800-\uDFFF]$/, '');
+}
+
+/**
+ * The single choke point for every chat reply: collapse whitespace, trim,
+ * hard-cap at YouTube's 200-char limit. Errors are logged here so call sites
+ * never need .catch() noise. (Same contract as yt-points._sendLine.)
+ */
+function _sendLine(send, text) {
+  if (typeof send !== 'function') return;
+  const line = _safeSlice(String(text).replace(/\s+/g, ' ').trim(), YT_MSG_MAX);
+  if (!line) return;
+  Promise.resolve()
+    .then(() => send(line))
+    .catch(e => log.error('[user-colors] send error:', e.message));
+}
+
+/** Build a per-message reply fn from the documented chatReply contract. */
+function _replyFnFor(msg, chatReply) {
+  if (msg.platform === 'youtube') {
+    if (msg.videoId && typeof chatReply?.youtubeSession === 'function') {
+      return (text) => chatReply.youtubeSession(msg.videoId, text);
+    }
+    return () => log.warn(`[user-colors] No videoId on message — skipping reply. username=${msg.username}`);
+  }
+  return chatReply?.twitch ?? null;
+}
+
+// ─── Color resolution ─────────────────────────────────────────────────────────
+
+/**
+ * Resolve the display color for a viewer and persist defaults so they stick.
+ * Order: chosen > random-default > native. Call sites may pass the message's
+ * platform-native color (Twitch IRC color tag; empty/absent for YouTube).
+ *
+ * @param {string} username  any casing
+ * @param {string} [nativeColor]  platform-provided color (may be '' / null)
+ * @returns {string} resolved hex color (always — falls back to a random pick)
+ */
+function resolveColor(username, nativeColor) {
+  const key = String(username ?? '').toLowerCase();
+  if (!key) return PALETTE[0].hex;
+
+  // 1. Anything persisted (chosen or previously assigned random default) wins.
+  const stored = _colors.get(key);
+  if (stored) return stored.color;
+
+  // 2. Platform-native color (e.g. a Twitch viewer's own Twitch color) passes
+  //    through untouched — we never override Twitch with a random pick.
+  if (typeof nativeColor === 'string' && HEX_RE.test(nativeColor.trim())) {
+    return nativeColor.trim().toUpperCase();
+  }
+
+  // 3. Brand-new viewer with no color at all: assign a random default from
+  //    the Twitch palette and persist it so it's stable across messages,
+  //    sessions and restarts ("random by default").
+  const pick = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+  _colors.set(key, { color: pick.hex, source: 'random' });
+  _scheduleSave();
+  log.debug(`[user-colors] Assigned random default color to ${key}: ${pick.title} ${pick.hex}`);
+  return pick.hex;
+}
+
+// ─── !color command ───────────────────────────────────────────────────────────
+
+/** "blue violet" → "blue-violet" (users type what feels natural). */
+function _normalizeName(raw) {
+  return String(raw ?? '').toLowerCase().trim().replace(/[\s_]+/g, '-');
+}
+
+/** Single-line palette listing (fits YouTube's 200-char cap — verified below). */
+function _paletteListText(currentHex) {
+  const names = PALETTE.map(c => c.name).join(', ');
+  const cur   = PALETTE.find(c => c.hex === currentHex?.toUpperCase());
+  const tail  = cur ? ` · yours: ${cur.title}` : ' · set: !color <name>';
+  return `🎨 Colors: ${names}${tail}`;
+}
+
+/**
+ * Entry point for "!color [name]".
+ * @param {Function|null} send  per-message reply fn
+ * @param {string} arg  everything after "!color" (may be '')
+ * @param {string} username  requester (lowercase)
+ */
+function _handleColorCommand(send, arg, username) {
+  // Bare "!color" → list the palette.
+  if (!arg) {
+    _sendLine(send, _paletteListText(_colors.get(username)?.color));
+    return;
+  }
+
+  const key = _normalizeName(arg);
+  const match = _paletteByKey.get(key);
+  if (!match) {
+    _sendLine(send, `❌ Unknown color "${_safeSlice(arg.trim(), 30)}" — !color to see the list`);
+    return;
+  }
+
+  _colors.set(username, { color: match.hex, source: 'chosen' });
+  _scheduleSave();
+  log.info(`[user-colors] ${username} chose ${match.title} ${match.hex}`);
+  _sendLine(send, `✅ Your chat color is now ${match.title}`);
+}
+
+// ─── Plugin lifecycle ─────────────────────────────────────────────────────────
+
+let _chatReply = { twitch: null, youtube: null, youtubeSession: null };
+
+function onChatReady(chatReply) {
+  _chatReply = chatReply ?? _chatReply;
+
+  // dynamic — this plugin implements !color itself; the generic responder in
+  // add-commands leaves it alone. No platform restriction: both platforms.
+  commandsList.registerCommand('!color', 'List chat colors — !color <name> to set yours', { dynamic: true });
+
+  log.info('[user-colors] Ready. Chat commands registered.');
+}
+
+// ─── processMessage ───────────────────────────────────────────────────────────
+
+/**
+ * Resolve + stamp `color` onto every chat message, and answer !color.
+ * Non-chat pushes (subscribe/raid/like events have no `message` text) pass
+ * through untouched so event embeds keep their own formatting.
+ */
+async function processMessage(msg) {
+  if (!msg || typeof msg.message !== 'string' || !msg.message) return { message: msg };
+
+  const username = (msg.username ?? msg.author ?? 'unknown').toLowerCase();
+  const text     = msg.message.trim();
+
+  // ── Commands ──────────────────────────────────────────────────────────────
+  if (text.startsWith('!')) {
+    const bare = CMD_COLOR.exec(text);
+    const set  = bare ? null : CMD_COLOR_SET.exec(text);
+    if (bare || set) {
+      const send = _replyFnFor(msg, _chatReply);
+      _handleColorCommand(send, set ? set[1] : '', username);
+      return { message: null }; // suppress the command from the main feed
+    }
+    // Some other command — still gets a resolved color for consistent badges.
+    return { message: { ...msg, color: resolveColor(username, msg.color) } };
+  }
+
+  // ── Regular chat: stamp the resolved color ────────────────────────────────
+  return { message: { ...msg, color: resolveColor(username, msg.color) } };
+}
+
+// ─── Public API ───────────────────────────────────────────────────────────────
+
+/**
+ * A viewer's persisted color (chosen or random default), or null if we never
+ * assigned one and they have no native color. Accepts any casing.
+ * @returns {string|null}
+ */
+function getColor(username) {
+  return _colors.get(String(username ?? '').toLowerCase())?.color ?? null;
+}
+
+/**
+ * Set a viewer's color by palette name. Accepts any casing / spaces /
+ * underscores ("Hot Pink", "hot_pink", "hot-pink" all work).
+ * @returns {boolean} false if the name is not in the palette
+ */
+function setColor(username, colorName) {
+  const key = String(username ?? '').toLowerCase().trim();
+  const match = _paletteByKey.get(_normalizeName(colorName));
+  if (!key || !match) return false;
+  _colors.set(key, { color: match.hex, source: 'chosen' });
+  _scheduleSave();
+  return true;
+}
+
+/** The full palette: [{ name, title, hex }] in Twitch settings order. */
+function getPalette() {
+  return PALETTE.map(c => ({ ...c }));
+}
+
+function init() {
+  _loadColors();
+}
+
+// ─── Exports ──────────────────────────────────────────────────────────────────
+
+module.exports = {
+  id: 'user-colors',
+
+  init,
+  onChatReady,
+  processMessage,
+
+  // Public API for other plugins
+  getColor,
+  setColor,
+  resolveColor,
+  getPalette,
+};
