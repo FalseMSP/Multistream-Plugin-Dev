@@ -39,3 +39,6 @@ src/plugins/leveling/levels.json
 
 # user-colors persisted assignments (runtime state)
 src/plugins/user-colors/colors.json
+
+# banned-users persisted ban list (runtime state)
+src/bans.json

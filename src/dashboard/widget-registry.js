@@ -19,6 +19,7 @@
 
 const log       = require('../logger');
 const { broadcast } = require('./sse');
+const bannedUsers = require('../banned-users');
 
 /** @type {Map<string, { title: string, icon: string, order: number, render: string, data: * }>} */
 const _widgets = new Map();
@@ -80,7 +81,13 @@ function pushChatMessage(msg) {
   // numeric — the dashboard sorts the combined feed with `a.id - b.id`.
   // Offset it far below Date.now() so auto-ids never collide with any
   // upstream-provided numeric/timestamp ids.
-  const entry = { ...msg, id: msg.id ?? ++_autoId };
+  //
+  // `banned` (banned-users registry): banned viewers stay VISIBLE in the
+  // dashboard chat — crossed out and grayed out via .chat-msg--banned —
+  // unlike the OBS overlay, which removes them entirely. `bannedBy` rides
+  // along so the row can show who issued the ban (patch I).
+  const banEntry = bannedUsers.getBan(msg.username);
+  const entry = { ...msg, id: msg.id ?? ++_autoId, banned: !!banEntry, bannedBy: banEntry?.bannedBy ?? '' };
 
   if (widget) {
     const data     = widget.data ?? { messages: [] };
@@ -107,6 +114,36 @@ function pushChatMessage(msg) {
   // snapshot for clients that connect/reload and need to bootstrap.
   broadcast({ type: 'chat-message', platform: msg.platform, entry });
 }
+
+// ── Ban visibility (banned-users registry) ───────────────────────────────────
+// When a ban lands (Twitch IRC event, ytBan, dashboard modal, Discord /ban,
+// repeat-ban — see src/banned-users.js for the choke points): stamp every
+// stored snapshot entry from that viewer `banned` so page loads / reloads
+// bootstrap with the strikethrough, and broadcast the event so connected
+// clients restyle the rows they already rendered.
+bannedUsers.onBan((entry) => {
+  const lower = entry.username.toLowerCase();
+  for (const widget of _widgets.values()) {
+    if (!Array.isArray(widget.data?.messages)) continue;
+    let changed = false;
+    const messages = widget.data.messages.map((m) => {
+      if (String(m.username ?? '').toLowerCase() !== lower || m.banned) return m;
+      changed = true;
+      // bannedBy rides along so the dashboard can show who issued the ban
+      // (dashboard / repeat-ban plugin / the YouTube moderator's name).
+      return { ...m, banned: true, bannedBy: entry.bannedBy ?? '' };
+    });
+    if (changed) widget.data = { ...widget.data, messages };
+  }
+  broadcast({
+    type: 'ban',
+    username: entry.username,
+    platform: entry.platform,
+    until: entry.until,
+    bannedBy: entry.bannedBy ?? '',
+    ts: Date.now(),
+  });
+});
 
 /** Returns the raw widget Map (used by the dashboard-page builder + /state route). */
 function _widgetsMap() {

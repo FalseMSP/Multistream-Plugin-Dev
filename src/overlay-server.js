@@ -230,6 +230,11 @@ function _broadcast(payload) {
   }
 }
 
+// Public escape hatch for one-off events that are NOT section snapshots —
+// used by the banned-users purge ({ type: 'purge', username }) so pages drop
+// the banned viewer's rows that are already rendered.
+function broadcastEvent(payload) { _broadcast(payload); }
+
 // ── Poll overlay state ────────────────────────────────────────────────────
 
 let _pollState = null;
@@ -1253,6 +1258,7 @@ module.exports = {
   startOverlayServer,
   registerSection,
   updateSection,
+  broadcastEvent,
   updatePollOverlay,
   addRoute,
   addPrefixRoute,
