@@ -72,10 +72,11 @@ function _notify() {
 async function _banUser(platform, username, reason) {
   try {
     if (platform === 'twitch' && _twitch) {
-      await _twitch.ban(username, reason);
+      // Attribute the automatic ban so the dashboard shows who acted.
+      await _twitch.ban(username, reason, { bannedBy: 'repeat-ban plugin' });
       log.info(`[repeat-ban] Twitch ban applied to ${username}`);
     } else if (platform === 'youtube' && _youtube) {
-      await _youtube.ban(username);
+      await _youtube.ban(username, { bannedBy: 'repeat-ban plugin' });
       log.info(`[repeat-ban] YouTube ban applied to ${username}`);
     } else {
       log.warn(`[repeat-ban] No ban API available for platform "${platform}" — cannot ban ${username}.`);

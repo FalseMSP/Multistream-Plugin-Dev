@@ -20,6 +20,9 @@
  * when a user has not yet spoken (participant cache miss).
  * Quota tracker retained; if quota is exhausted the channel-ID
  * scan falls back gracefully with a clear error.
+ * 3. Moderation by OTHER YouTube mods is watched in the same masterchat
+ * stream (author-wide message wipes, repeated deletions) — see
+ * src/yt-ban-watch.js; marks feed bannedUsers like every other ban.
  *
  * Env vars:
  *   YT_POLL_INTERVAL      — watchdog scrape interval in seconds (default: 30; no quota cost)
@@ -31,6 +34,8 @@
 const log = require('./logger');
 const connections = require('./dashboard/connections');
 const { formatYtAmount } = require('./queue');
+const bannedUsers = require('./banned-users');
+const banWatch = require('./yt-ban-watch');
 const https = require('https');
 const zlib  = require('zlib');
 
@@ -272,6 +277,12 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
 
     if (!skipDispatch) {
       for (const action of result?.actions ?? []) {
+        // ── Moderation events (bans by OTHER mods) ─────────────────────────
+        // Author-wide wipes and message deletions ride this same stream —
+        // the Data API can't see them. See src/yt-ban-watch.js; marks feed
+        // bannedUsers → dashboard strikethrough + overlay purge.
+        banWatch.handleAction(session, action, videoId);
+
         // ── YouTube paid events: Super Chat + Super Sticker ────────────────
         // (see _ytPaidEvent below for the mapping and consumers)
         const paid = _ytPaidEvent(action);
@@ -321,6 +332,7 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
         const message     = _stringifyRuns(action.message);
 
         _cacheParticipant(session, displayName, channelId);
+        banWatch.recordMessage(session, { id, username: displayName, channelId });
 
         if (!id || _isDuplicate(session, id) || !message) continue;
         const ytEmotes = _extractYtEmotes(action.message);
@@ -328,6 +340,7 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
       }
     } else {
       for (const action of result?.actions ?? []) {
+        banWatch.handleAction(session, action, videoId);
         if (action.type !== 'addChatItemAction') continue;
         _cacheParticipant(session, action.authorName, action.authorChannelId);
       }
@@ -777,7 +790,7 @@ async function _resolveChannelId(youtube, session, displayName) {
 
 // ── Mod actions ───────────────────────────────────────────────────────────
 
-async function ytBan(_, username) {
+async function ytBan(_, username, opts = {}) {
   const youtube = _getYoutubeClient();
   const sessions = Array.from(_activeSessions.values());
   if (sessions.length === 0) throw new Error("No active YouTube sessions");
@@ -796,9 +809,14 @@ async function ytBan(_, username) {
     }
   }
   if (!acted) throw new Error(`YouTube user "${username}" not found in any active live chat`);
+  // Register the ban so the dashboard grays the viewer out and the OBS
+  // overlay purges them (see src/banned-users.js). YouTube's Data API has no
+  // push events for bans other mods issue via YouTube's own UI — this hook
+  // only sees bans our integration issues, which is the best that's possible.
+  bannedUsers.markBanned(username, { platform: 'youtube', reason: 'Banned via mod action', bannedBy: opts.bannedBy ?? '' });
 }
 
-async function ytTimeout(_, username, durationSeconds = 300) {
+async function ytTimeout(_, username, durationSeconds = 300, opts = {}) {
   const youtube = _getYoutubeClient();
   const sessions = Array.from(_activeSessions.values());
   if (sessions.length === 0) throw new Error("No active YouTube sessions");
@@ -824,6 +842,8 @@ async function ytTimeout(_, username, durationSeconds = 300) {
     }
   }
   if (!acted) throw new Error(`YouTube user "${username}" not found in any active live chat`);
+  // Temporary ban — the registry's TTL lifts the suppression when it lapses.
+  bannedUsers.markBanned(username, { platform: 'youtube', durationSec: durationSeconds, reason: 'Timed out via mod action', bannedBy: opts.bannedBy ?? '' });
 }
 
 async function ytVip(_, username) {
@@ -1287,9 +1307,9 @@ module.exports = {
 
   // Moderation (top-level convenience wrappers — mirror the modHandlers
   // surface but with cleaner signatures for plugin call sites)
-  async ban(username)      { return ytBan('youtube', username); },
-  async timeout(username, durationSeconds = 300) {
-    return ytTimeout('youtube', username, durationSeconds);
+  async ban(username, opts = {})      { return ytBan('youtube', username, opts); },
+  async timeout(username, durationSeconds = 300, opts = {}) {
+    return ytTimeout('youtube', username, durationSeconds, opts);
   },
   async vip(username)      { return ytVip('youtube', username); },
   async unvip(username)    { return ytUnvip('youtube', username); },
@@ -1306,6 +1326,8 @@ module.exports = {
 // dispatched from the UI are forwarded to the YouTube platform functions.
 const dashboard = require('./dashboard');
 dashboard.onModerate({
-  ban:     ytBan,
-  timeout: ytTimeout,
+  // Attribute dashboard-modal bans (single-password dashboard — no per-
+  // operator identity; see src/dashboard/auth.js).
+  ban:     (plat, user, why) => ytBan(plat, user, { bannedBy: 'dashboard' }),
+  timeout: (plat, user, dur) => ytTimeout(plat, user, dur, { bannedBy: 'dashboard' }),
 });

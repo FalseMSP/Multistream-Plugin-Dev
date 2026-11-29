@@ -187,6 +187,27 @@ function buildDashboardPage() {
   .chat-feed::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
   .chat-msg { display: flex; align-items: flex-start; gap: 6px; font-size: 13px; line-height: 1.45; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.03); }
   .chat-msg:last-child { border-bottom: none; }
+  /* Banned viewer (banned-users registry): history stays visible but is
+     crossed out and grayed out — the OBS overlay removes them entirely.
+     The !important on the badge overrides the per-tier inline colour. */
+  .chat-msg--banned .chat-username,
+  .chat-msg--banned .chat-text {
+    color: #8a8a8a; text-decoration: line-through; text-decoration-thickness: 1px;
+  }
+  .chat-msg--banned .chat-level-badge {
+    color: #8a8a8a !important; background: rgba(138,138,138,0.10) !important;
+    border-color: rgba(138,138,138,0.35) !important;
+  }
+  .chat-msg--banned { opacity: 0.62; }
+  /* "Who banned who" chip (banned-users registry bannedBy): shows the
+     dashboard / repeat-ban plugin / the YouTube moderator's display name
+     next to the struck-out row. Kept subtle — it's metadata, not content. */
+  .chat-banmeta {
+    font-size: 10.5px; color: #8a8a8a; background: rgba(138,138,138,0.12);
+    border: 1px solid rgba(138,138,138,0.30); border-radius: 8px;
+    padding: 1px 6px; margin-left: 4px; white-space: nowrap;
+    flex: none;
+  }
   /* First-chat-THIS-stream highlight (orange — issue #22). Dashboard-only:
      purple (first ever) takes precedence, this only fires for returning
      chatters on their first message of the current stream. */
@@ -1398,6 +1419,29 @@ function buildDashboardPage() {
     return (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
   }
 
+  // Live ban event (banned-users registry → widget-registry broadcast):
+  // cross out and gray out the rows this viewer already has on screen, and
+  // tag them with who issued the ban (payload.bannedBy).
+  function markBannedInFeed(username, bannedBy) {
+    const lower = String(username ?? '').toLowerCase();
+    if (!lower) return;
+    chatFeed.querySelectorAll('.chat-msg').forEach((row) => {
+      if (row.dataset.username !== lower) return;
+      row.classList.add('chat-msg--banned');
+      appendBanMeta(row, bannedBy);
+    });
+  }
+
+  // "banned by …" chip. One per row — a live ban event may land on rows that
+  // already carried the chip from the server-side stamp.
+  function appendBanMeta(row, bannedBy) {
+    if (!row || row.querySelector('.chat-banmeta')) return;
+    const meta = document.createElement('span');
+    meta.className = 'chat-banmeta';
+    meta.textContent = bannedBy ? 'banned by ' + bannedBy : 'banned';
+    row.appendChild(meta);
+  }
+
   function buildChatRow(msg) {
     const row = document.createElement('div');
     // Purple (first-ever) takes precedence over the orange this-stream banner
@@ -1405,6 +1449,14 @@ function buildDashboardPage() {
     row.className = 'chat-msg' + (msg.firstTimer
       ? ' chat-msg--first-timer'
       : (msg.firstThisStream ? ' chat-msg--first-stream' : ''));
+    // Banned viewers (banned-users registry) keep their history visible but
+    // crossed out + grayed out; live ban events restyle existing rows via
+    // markBannedInFeed below.
+    if (msg.banned) {
+      row.classList.add('chat-msg--banned');
+      appendBanMeta(row, msg.bannedBy);
+    }
+    row.dataset.username = String(msg.username ?? '').toLowerCase();
 
     const dot = document.createElement('span');
     dot.className = 'chat-platform-dot ' + msg.platform;
@@ -1943,6 +1995,12 @@ function buildDashboardPage() {
             toast('🛡 ' + msg.username + ' ' + what + ' on ' + msg.platform,
                   msg.action === 'ban' ? 'warn' : 'ok');
           }
+        } else if (msg.type === 'ban' && msg.username) {
+          // Banned-users registry → widget-registry broadcast: cross out and
+          // gray out every row this viewer already has on screen, and tag the
+          // rows with who issued the ban. Future rows arrive stamped "banned"
+          // (+ bannedBy) from the server (pushChatMessage).
+          markBannedInFeed(msg.username, msg.bannedBy);
         }
       } catch {}
     };

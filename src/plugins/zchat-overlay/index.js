@@ -21,8 +21,9 @@
 
 const fs   = require('fs');
 const path = require('path');
-const { addRoute, registerSection, updateSection } = require('../../overlay-server');
+const { addRoute, registerSection, updateSection, broadcastEvent } = require('../../overlay-server');
 const dashboard = require('../../dashboard');
+const bannedUsers = require('../../banned-users');
 const log   = require('../../logger');
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { buildSegments } = require('../../chat-emotes');
@@ -108,6 +109,29 @@ function _broadcastSections() {
   updateSection('chat-overlay-youtube',  { messages: state.youtube,  showLevels: _showLevels });
   updateSection('chat-overlay-twitch',   { messages: state.twitch,   showLevels: _showLevels });
   updateSection('chat-overlay-combined', { messages: state.combined, showLevels: _showLevels });
+}
+
+// ── Ban purge (banned-users registry) ────────────────────────────────────────
+// A banned viewer leaves NO trace in the OBS overlay (unlike the dashboard
+// chat, which keeps their history crossed out). When a ban lands — Twitch IRC
+// event, ytBan, dashboard modal, Discord /ban, repeat-ban — their messages
+// are removed from every feed's state and a { type: 'purge' } event tells the
+// live pages to drop the rows already rendered; future messages are dropped
+// at the door in init()'s queue.onMessage. See src/banned-users.js.
+function purgeBanned(username) {
+  const lower = String(username ?? '').toLowerCase();
+  if (!lower) return;
+  let removed = 0;
+  for (const key of ['youtube', 'twitch', 'combined']) {
+    const before = state[key].length;
+    state[key] = state[key].filter((m) => String(m.username ?? '').toLowerCase() !== lower);
+    removed += before - state[key].length;
+  }
+  if (removed > 0) _broadcastSections();
+  log.info(`[chat-overlay] Purged ${removed} message(s) from banned viewer "${lower}".`);
+  // Tell the connected pages even when nothing was in state — rows already
+  // on screen must go regardless.
+  broadcastEvent({ type: 'purge', username: lower });
 }
 
 // settings.json wins over the env boot default when it exists.
@@ -352,6 +376,8 @@ function buildPage(mode) {
     var row = document.createElement('div');
     row.className = 'msg';
     row.dataset.id = msg.id;
+    // Lowercased so the purge event (banned-users registry) can find rows.
+    row.dataset.username = String(msg.username || '').toLowerCase();
 
     // Once the entrance animation completes, remove it so the transition
     // can properly animate opacity/transform on fade-out
@@ -455,10 +481,24 @@ function buildPage(mode) {
           if (typeof msg.data.showLevels === 'boolean') SHOW_LEVELS = msg.data.showLevels;
           // Process the messages array sequentially
           msg.data.messages.forEach(handleIncomingMessage);
+        } else if (msg.type === 'purge' && msg.username) {
+          // Banned-users registry: a banned viewer must leave NO trace —
+          // drop every row they already have on screen (the feed is
+          // append-only, and processedIds would skip a re-sent snapshot).
+          purgeUsername(msg.username);
         }
       } catch (_) {}
     };
     es.onerror = function () { es.close(); setTimeout(connect, 2000); };
+  }
+
+  // Remove all rendered rows belonging to a (lowercased) username.
+  function purgeUsername(username) {
+    var lower = String(username || '').toLowerCase();
+    var rows = feed.querySelectorAll('.msg');
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if ((rows[i].dataset.username || '').toLowerCase() === lower) rows[i].remove();
+    }
   }
 
   connect();
@@ -533,11 +573,16 @@ function init(context) {
     return;
   }
 
+  // Banned viewers leave no trace: purge history on ban, drop future
+  // messages here (see purgeBanned + src/banned-users.js).
+  bannedUsers.onBan((entry) => purgeBanned(entry.username));
+
   queue.onMessage(msg => {
     if (!msg) return;
 
     const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor } = msg;
     if (!message || !username) return;
+    if (bannedUsers.isBanned(username)) return;
 
     if (platform === 'youtube') {
       pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor);

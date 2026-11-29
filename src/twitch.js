@@ -12,6 +12,7 @@ const tmi = require('tmi.js');
 const log = require('./logger');
 const connections = require('./dashboard/connections');
 const followGuard = require('./follow-guard');
+const bannedUsers = require('./banned-users');
 // ── Config ────────────────────────────────────────────────────────────────
 const TOKEN       = process.env.TWITCH_TOKEN              ?? '';
 const CLIENT_ID   = process.env.TWITCH_CLIENT_ID          ?? '';
@@ -626,7 +627,7 @@ function handleEventSubNotification(type, event, queue) {
 
 // ── Mod actions ───────────────────────────────────────────────────────────
 
-async function twitchBan(platform, username, reason) {
+async function twitchBan(platform, username, reason, opts = {}) {
   const broadcasterId = await getBroadcasterId();
   // Resolve target user ID
   const userData = await helixRequest('GET', `/users?login=${username}`);
@@ -637,9 +638,12 @@ async function twitchBan(platform, username, reason) {
     data: { user_id: userId, reason: reason ?? '' },
   });
   log.info(`[Twitch] Banned: ${username}`);
+  // Direct mark so a dashboard/Discord ban is never lost to an IRC hiccup —
+  // the IRC 'ban' echo also reports it and markBanned dedupes the pair.
+  bannedUsers.markBanned(username, { platform: 'twitch', reason: reason ?? '', bannedBy: opts.bannedBy ?? '' });
 }
 
-async function twitchTimeout(platform, username, duration, reason) {
+async function twitchTimeout(platform, username, duration, reason, opts = {}) {
   const broadcasterId = await getBroadcasterId();
   const userData = await helixRequest('GET', `/users?login=${username}`);
   const userId   = userData?.data?.[0]?.id;
@@ -649,6 +653,8 @@ async function twitchTimeout(platform, username, duration, reason) {
     data: { user_id: userId, duration: Number(duration), reason: reason ?? '' },
   });
   log.info(`[Twitch] Timed out: ${username} for ${duration}s`);
+  // Direct mark (see twitchBan) — the IRC 'timeout' echo dedupes against it.
+  bannedUsers.markBanned(username, { platform: 'twitch', durationSec: Number(duration), reason: reason ?? '', bannedBy: opts.bannedBy ?? '' });
 }
 
 async function twitchVip(platform, username) {
@@ -790,12 +796,23 @@ async function startTwitch(queue) {
   });
 
   // ── Mod / channel actions ─────────────────────────────────────────────
+  // IRC reports bans from EVERY moderator in the channel — dashboard modal,
+  // Discord /ban, repeat-ban, or someone in Twitch's own UI — and echoes our
+  // own Helix bans (markBanned dedupes that double report). A ban here feeds
+  // the dashboard strikethrough + overlay purge via the banned-users
+  // registry; see src/banned-users.js for the full wiring map.
   client.on('ban', (channel, username, reason, tags) => {
     log.info(`[Twitch] Ban: ${username} banned in ${channel}${reason ? ` (reason: ${reason})` : ''}`);
+    // IRC CLEARCHAT does not name the issuing moderator — Twitch never sends
+    // it — so external-mod bans can only be attributed anonymously.
+    bannedUsers.markBanned(username, { platform: 'twitch', reason: reason || '', bannedBy: 'a Twitch moderator' });
   });
 
   client.on('timeout', (channel, username, reason, duration, tags) => {
     log.info(`[Twitch] Timeout: ${username} timed out for ${duration}s in ${channel}${reason ? ` (reason: ${reason})` : ''}`);
+    // Timeouts are temporary bans — the registry's TTL lets the viewer chat
+    // (and appear) normally again once the duration lapses.
+    bannedUsers.markBanned(username, { platform: 'twitch', durationSec: duration, reason: reason || '', bannedBy: 'a Twitch moderator' });
   });
 
   client.on('messagedeleted', (channel, username, deletedMessage, tags) => {
@@ -1245,12 +1262,12 @@ async function endPrediction(predictionId, status, outcomeId) {
 // `twitch.modHandlers.ban('twitch', user, reason)`. The modHandlers shape
 // only exists for the dispatcher in discord.js / dashboard.js.
 
-async function ban(username, reason) {
-  return twitchBan('twitch', username, reason);
+async function ban(username, reason, opts = {}) {
+  return twitchBan('twitch', username, reason, opts);
 }
 
-async function timeout(username, duration, reason) {
-  return twitchTimeout('twitch', username, duration, reason);
+async function timeout(username, duration, reason, opts = {}) {
+  return twitchTimeout('twitch', username, duration, reason, opts);
 }
 
 async function vip(username) {
@@ -1314,6 +1331,8 @@ module.exports = {
 // dispatched from the UI are forwarded to the Twitch platform functions.
 const dashboard = require('./dashboard');
 dashboard.onModerate({
-  ban:     twitchBan,
-  timeout: twitchTimeout,
+  // Attribute dashboard-modal bans (the dashboard is single-password, so
+  // there is no per-operator identity to carry — see src/dashboard/auth.js).
+  ban:     (plat, user, why) => twitchBan(plat, user, why, { bannedBy: 'dashboard' }),
+  timeout: (plat, user, dur, why) => twitchTimeout(plat, user, dur, why, { bannedBy: 'dashboard' }),
 });
