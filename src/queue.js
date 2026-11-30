@@ -38,6 +38,9 @@ function _getPipeline() {
 /** @type {Array<(msg: object) => void>} */
 const _messageHandlers  = [];
 
+/** @type {Array<(del: { platform: string, username: string, messageId: string }) => void>} */
+const _messageDeleteHandlers = [];
+
 /** @type {Array<(redeem: object) => void>} */
 const _redeemHandlers   = [];
 
@@ -45,6 +48,15 @@ const _redeemHandlers   = [];
 const _donationHandlers = [];
 
 // ── Registration (consumer API) ───────────────────────────────────────────
+
+/**
+ * Register a handler for author self-deletes (issue #24).
+ * @param {(del: { platform: string, username: string, messageId: string }) => void} fn
+ */
+function onMessageDelete(fn) {
+  if (typeof fn !== 'function') throw new TypeError('queue.onMessageDelete: handler must be a function');
+  _messageDeleteHandlers.push(fn);
+}
 
 /**
  * Register a handler to be called for every chat message.
@@ -141,6 +153,17 @@ async function pushMessage(msg) {
 }
 
 /**
+ * Push an author self-delete event into the queue (issue #24): the one
+ * message is struck downstream; messageId is the platform chat item id.
+ * @param {{ platform: string, username: string, messageId: string }} del
+ */
+function pushMessageDelete(del) {
+  if (!del?.messageId) return;
+  log.debug(`[queue] delete | ${del.platform} | ${del.username}: ${del.messageId}`);
+  _dispatch(_messageDeleteHandlers, del, 'delete');
+}
+
+/**
  * Push a channel point redemption into the queue.
  * @param {{ username: string, title: string, cost: number, input: string|null, timestamp: Date }} redeem
  */
@@ -217,11 +240,13 @@ function formatYtAmount(amount, currency) {
 module.exports = {
   // Consumer registration
   onMessage,
+  onMessageDelete,
   onRedeem,
   onDonation,
 
   // Producer push
   pushMessage,
+  pushMessageDelete,
   pushRedeem,
   pushDonation,
 

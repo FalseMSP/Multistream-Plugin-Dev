@@ -208,6 +208,22 @@ function buildDashboardPage() {
     padding: 1px 6px; margin-left: 4px; white-space: nowrap;
     flex: none;
   }
+  /* Self-deleted message (issue #24): struck out like a banned row, with its own chip. */
+  .chat-msg--deleted .chat-username,
+  .chat-msg--deleted .chat-text {
+    color: #8a8a8a; text-decoration: line-through; text-decoration-thickness: 1px;
+  }
+  .chat-msg--deleted .chat-level-badge {
+    color: #8a8a8a !important; background: rgba(138,138,138,0.10) !important;
+    border-color: rgba(138,138,138,0.35) !important;
+  }
+  .chat-msg--deleted { opacity: 0.62; }
+  .chat-delmeta {
+    font-size: 10.5px; color: #8a8a8a; background: rgba(138,138,138,0.12);
+    border: 1px solid rgba(138,138,138,0.30); border-radius: 8px;
+    padding: 1px 6px; margin-left: 4px; white-space: nowrap;
+    flex: none;
+  }
   /* First-chat-THIS-stream highlight (orange — issue #22). Dashboard-only:
      purple (first ever) takes precedence, this only fires for returning
      chatters on their first message of the current stream. */
@@ -1442,6 +1458,25 @@ function buildDashboardPage() {
     row.appendChild(meta);
   }
 
+  // "deleted by user" chip (issue #24); one per row, like appendBanMeta.
+  function appendDeleteMeta(row) {
+    if (!row || row.querySelector('.chat-delmeta')) return;
+    const meta = document.createElement('span');
+    meta.className = 'chat-delmeta';
+    meta.textContent = 'deleted by user';
+    row.appendChild(meta);
+  }
+
+  // Live self-delete event: strike the one row matching messageId.
+  function markDeletedInFeed(messageId) {
+    if (messageId == null) return;
+    chatFeed.querySelectorAll('.chat-msg').forEach((row) => {
+      if (String(row.dataset.sourceId ?? '') !== String(messageId)) return;
+      row.classList.add('chat-msg--deleted');
+      appendDeleteMeta(row);
+    });
+  }
+
   function buildChatRow(msg) {
     const row = document.createElement('div');
     // Purple (first-ever) takes precedence over the orange this-stream banner
@@ -1456,7 +1491,13 @@ function buildDashboardPage() {
       row.classList.add('chat-msg--banned');
       appendBanMeta(row, msg.bannedBy);
     }
+    // Self-deleted message (issue #24) — struck out, with its own chip.
+    if (msg.deletedByUser) {
+      row.classList.add('chat-msg--deleted');
+      appendDeleteMeta(row);
+    }
     row.dataset.username = String(msg.username ?? '').toLowerCase();
+    if (msg.sourceId != null) row.dataset.sourceId = String(msg.sourceId);
 
     const dot = document.createElement('span');
     dot.className = 'chat-platform-dot ' + msg.platform;
@@ -2001,6 +2042,9 @@ function buildDashboardPage() {
           // rows with who issued the ban. Future rows arrive stamped "banned"
           // (+ bannedBy) from the server (pushChatMessage).
           markBannedInFeed(msg.username, msg.bannedBy);
+        } else if (msg.type === 'message-delete' && msg.messageId != null) {
+          // Self-delete (issue #24): strike the one matching row.
+          markDeletedInFeed(msg.messageId);
         }
       } catch {}
     };

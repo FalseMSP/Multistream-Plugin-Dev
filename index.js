@@ -207,6 +207,14 @@ async function main() {
     );
     dashboard.pushChatMessage({ ...rest, segments });
   });
+
+  // Author self-deletes (issue #24): strike the one message on the dashboard,
+  // drop it from the overlay — no ban mark.
+  require('./src/yt-ban-watch').setMessageDeleteEmitter((del) => queue.pushMessageDelete(del));
+  queue.onMessageDelete((del) => {
+    try { dashboard.markChatMessageDeleted(del); } catch (e) { log.error('[dashboard] markChatMessageDeleted:', e.message); }
+    try { plugins.getMessageOverlay()?.removeMessage(del.messageId); } catch (e) { log.error('[overlay] removeMessage:', e.message); }
+  });
   queue.onRedeem((redeem)    => {
     // Mirror redeems into the external pull API (GET /api/redeems).
     try { pushExternalRedeem(redeem); } catch (e) { log.error('[external-api] pushExternalRedeem:', e.message); }

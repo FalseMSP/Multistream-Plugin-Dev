@@ -228,6 +228,11 @@ function setChatReply(chatReply) {
 
 function getChatReply() { return _chatReply; }
 
+/** The chat-overlay plugin instance (null before plugins load) — used by index.js for self-delete row removal. */
+function getMessageOverlay() {
+  return _plugins.find(p => p.id === 'chat-overlay') ?? null;
+}
+
 // Discord option type constants
 const OPT_SUB_COMMAND       = 1;
 const OPT_SUB_COMMAND_GROUP = 2;
@@ -342,5 +347,5 @@ async function dispatchPluginCommand(name, optionValues = {}) {
 module.exports = {
   loadPlugins, initPlugins, getPluginCommands, getPluginCommandsMeta,
   handlePluginInteraction, dispatchPluginCommand,
-  runPipeline, setChatReply, getChatReply,
+  runPipeline, setChatReply, getChatReply, getMessageOverlay,
 };

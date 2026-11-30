@@ -141,9 +141,9 @@ _loadSettings();
 // dashboard chat column can produce identical emote segments — see that
 // module for the implementation.
 
-function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor) {
+function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId) {
   const segments = buildSegments(message, emotesTag, ytEmotes, thirdPartyEmotes);
-  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null, levelColor: levelColor ?? null };
+  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null, levelColor: levelColor ?? null, sourceId: sourceId ?? null };
 
   const list = state[platform];
   list.push(entry);
@@ -153,6 +153,25 @@ function pushMessage(platform, username, message, color, emotesTag, ytEmotes, th
   state.combined.push(entry);
   if (state.combined.length > MAX_MESSAGES) state.combined.splice(0, state.combined.length - MAX_MESSAGES);
   updateSection('chat-overlay-combined', { messages: state.combined, showLevels: _showLevels });
+}
+
+// Self-delete (issue #24): drop the one message matching sourceId from every
+// feed; rendered rows go via the 'msg-delete' event. Unlike a ban purge,
+// only this message leaves the overlay.
+function removeMessage(messageId) {
+  if (messageId == null) return 0;
+  let removed = 0;
+  for (const key of ['youtube', 'twitch', 'combined']) {
+    const before = state[key].length;
+    state[key] = state[key].filter((m) => m.sourceId !== messageId);
+    removed += before - state[key].length;
+  }
+  if (removed > 0) {
+    _broadcastSections();
+    broadcastEvent({ type: 'msg-delete', messageId });
+    log.info(`[chat-overlay] Removed ${removed} row(s) for self-deleted message ${messageId}.`);
+  }
+  return removed;
 }
 
 // ─── Overlay sections ────────────────────────────────────────────────────────
@@ -378,6 +397,7 @@ function buildPage(mode) {
     row.dataset.id = msg.id;
     // Lowercased so the purge event (banned-users registry) can find rows.
     row.dataset.username = String(msg.username || '').toLowerCase();
+    if (msg.sourceId != null) row.dataset.sid = String(msg.sourceId);
 
     // Once the entrance animation completes, remove it so the transition
     // can properly animate opacity/transform on fade-out
@@ -486,6 +506,8 @@ function buildPage(mode) {
           // drop every row they already have on screen (the feed is
           // append-only, and processedIds would skip a re-sent snapshot).
           purgeUsername(msg.username);
+        } else if (msg.type === 'msg-delete' && msg.messageId != null) {
+          removeMessageRow(String(msg.messageId));
         }
       } catch (_) {}
     };
@@ -498,6 +520,14 @@ function buildPage(mode) {
     var rows = feed.querySelectorAll('.msg');
     for (var i = rows.length - 1; i >= 0; i--) {
       if ((rows[i].dataset.username || '').toLowerCase() === lower) rows[i].remove();
+    }
+  }
+
+  // Drop the one row matching a self-deleted message (issue #24).
+  function removeMessageRow(messageId) {
+    var rows = feed.querySelectorAll('.msg');
+    for (var i = rows.length - 1; i >= 0; i--) {
+      if (String(rows[i].dataset.sid || '') === messageId) rows[i].remove();
     }
   }
 
@@ -580,17 +610,17 @@ function init(context) {
   queue.onMessage(msg => {
     if (!msg) return;
 
-    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor } = msg;
+    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId } = msg;
     if (!message || !username) return;
     if (bannedUsers.isBanned(username)) return;
 
     if (platform === 'youtube') {
-      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor);
+      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor, sourceId);
       return;
     }
 
     if (platform === 'twitch') {
-      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor);
+      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor, sourceId);
     }
   });
 }
@@ -603,6 +633,9 @@ module.exports = {
   // Pure page builder, exported for regression tests (test/leveling-colors
   // vm-compiles the generated client script to catch template breakage).
   buildPage,
+
+  // Self-delete row removal (issue #24)
+  removeMessage,
 
   // Level-badge toggle (also used by /overlay-levels)
   setShowLevels,

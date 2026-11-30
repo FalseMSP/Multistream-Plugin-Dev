@@ -78,6 +78,7 @@ const {
   registerWidget,
   updateWidget,
   pushChatMessage,
+  markChatMessageDeleted,
 } = widgetRegistry;
 
 const {
@@ -129,6 +130,7 @@ module.exports = {
   registerWidget,
   updateWidget,
   pushChatMessage,
+  markChatMessageDeleted,
 
   // Action API
   registerAction,

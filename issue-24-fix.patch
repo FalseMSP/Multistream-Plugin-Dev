@@ -1,0 +1,815 @@
+diff --git a/index.js b/index.js
+index ffadb43..3b3c58d 100755
+--- a/index.js
++++ b/index.js
+@@ -207,6 +207,14 @@ async function main() {
+     );
+     dashboard.pushChatMessage({ ...rest, segments });
+   });
++
++  // Author self-deletes (issue #24): strike the one message on the dashboard,
++  // drop it from the overlay — no ban mark.
++  require('./src/yt-ban-watch').setMessageDeleteEmitter((del) => queue.pushMessageDelete(del));
++  queue.onMessageDelete((del) => {
++    try { dashboard.markChatMessageDeleted(del); } catch (e) { log.error('[dashboard] markChatMessageDeleted:', e.message); }
++    try { plugins.getMessageOverlay()?.removeMessage(del.messageId); } catch (e) { log.error('[overlay] removeMessage:', e.message); }
++  });
+   queue.onRedeem((redeem)    => {
+     // Mirror redeems into the external pull API (GET /api/redeems).
+     try { pushExternalRedeem(redeem); } catch (e) { log.error('[external-api] pushExternalRedeem:', e.message); }
+diff --git a/src/banned-users.js b/src/banned-users.js
+index d5c5856..0c5b150 100644
+--- a/src/banned-users.js
++++ b/src/banned-users.js
+@@ -21,7 +21,9 @@
+  *      message deletions) is treated as a ban guess. Heuristic limits: a
+  *      timeout without message removal stays invisible, and the viewer
+  *      must have spoken so we can attribute a name. Twitch has no such
+- *      gap (IRC catches everyone).
++ *      gap (IRC catches everyone). A self-deleted message (issue #24) is
++ *      not moderation and never reaches this registry — yt-ban-watch routes
++ *      it through queue.pushMessageDelete instead.
+  *   Every entry also carries bannedBy — who issued the ban: 'dashboard',
+  *   'repeat-ban plugin', the moderator display name YouTube reports as the
+  *   executor of a single-message deletion, or the anonymous 'a Twitch
+diff --git a/src/dashboard/index.js b/src/dashboard/index.js
+index 9e5d329..7c28405 100644
+--- a/src/dashboard/index.js
++++ b/src/dashboard/index.js
+@@ -78,6 +78,7 @@ const {
+   registerWidget,
+   updateWidget,
+   pushChatMessage,
++  markChatMessageDeleted,
+ } = widgetRegistry;
+ 
+ const {
+@@ -129,6 +130,7 @@ module.exports = {
+   registerWidget,
+   updateWidget,
+   pushChatMessage,
++  markChatMessageDeleted,
+ 
+   // Action API
+   registerAction,
+diff --git a/src/dashboard/views/dashboard-page.js b/src/dashboard/views/dashboard-page.js
+index c445ded..8b4a877 100755
+--- a/src/dashboard/views/dashboard-page.js
++++ b/src/dashboard/views/dashboard-page.js
+@@ -208,6 +208,22 @@ function buildDashboardPage() {
+     padding: 1px 6px; margin-left: 4px; white-space: nowrap;
+     flex: none;
+   }
++  /* Self-deleted message (issue #24): struck out like a banned row, with its own chip. */
++  .chat-msg--deleted .chat-username,
++  .chat-msg--deleted .chat-text {
++    color: #8a8a8a; text-decoration: line-through; text-decoration-thickness: 1px;
++  }
++  .chat-msg--deleted .chat-level-badge {
++    color: #8a8a8a !important; background: rgba(138,138,138,0.10) !important;
++    border-color: rgba(138,138,138,0.35) !important;
++  }
++  .chat-msg--deleted { opacity: 0.62; }
++  .chat-delmeta {
++    font-size: 10.5px; color: #8a8a8a; background: rgba(138,138,138,0.12);
++    border: 1px solid rgba(138,138,138,0.30); border-radius: 8px;
++    padding: 1px 6px; margin-left: 4px; white-space: nowrap;
++    flex: none;
++  }
+   /* First-chat-THIS-stream highlight (orange — issue #22). Dashboard-only:
+      purple (first ever) takes precedence, this only fires for returning
+      chatters on their first message of the current stream. */
+@@ -1442,6 +1458,25 @@ function buildDashboardPage() {
+     row.appendChild(meta);
+   }
+ 
++  // "deleted by user" chip (issue #24); one per row, like appendBanMeta.
++  function appendDeleteMeta(row) {
++    if (!row || row.querySelector('.chat-delmeta')) return;
++    const meta = document.createElement('span');
++    meta.className = 'chat-delmeta';
++    meta.textContent = 'deleted by user';
++    row.appendChild(meta);
++  }
++
++  // Live self-delete event: strike the one row matching messageId.
++  function markDeletedInFeed(messageId) {
++    if (messageId == null) return;
++    chatFeed.querySelectorAll('.chat-msg').forEach((row) => {
++      if (String(row.dataset.sourceId ?? '') !== String(messageId)) return;
++      row.classList.add('chat-msg--deleted');
++      appendDeleteMeta(row);
++    });
++  }
++
+   function buildChatRow(msg) {
+     const row = document.createElement('div');
+     // Purple (first-ever) takes precedence over the orange this-stream banner
+@@ -1456,7 +1491,13 @@ function buildDashboardPage() {
+       row.classList.add('chat-msg--banned');
+       appendBanMeta(row, msg.bannedBy);
+     }
++    // Self-deleted message (issue #24) — struck out, with its own chip.
++    if (msg.deletedByUser) {
++      row.classList.add('chat-msg--deleted');
++      appendDeleteMeta(row);
++    }
+     row.dataset.username = String(msg.username ?? '').toLowerCase();
++    if (msg.sourceId != null) row.dataset.sourceId = String(msg.sourceId);
+ 
+     const dot = document.createElement('span');
+     dot.className = 'chat-platform-dot ' + msg.platform;
+@@ -2001,6 +2042,9 @@ function buildDashboardPage() {
+           // rows with who issued the ban. Future rows arrive stamped "banned"
+           // (+ bannedBy) from the server (pushChatMessage).
+           markBannedInFeed(msg.username, msg.bannedBy);
++        } else if (msg.type === 'message-delete' && msg.messageId != null) {
++          // Self-delete (issue #24): strike the one matching row.
++          markDeletedInFeed(msg.messageId);
+         }
+       } catch {}
+     };
+diff --git a/src/dashboard/widget-registry.js b/src/dashboard/widget-registry.js
+index 601679e..a019505 100644
+--- a/src/dashboard/widget-registry.js
++++ b/src/dashboard/widget-registry.js
+@@ -145,6 +145,29 @@ bannedUsers.onBan((entry) => {
+   });
+ });
+ 
++// ── Author self-deletes (issue #24) ───────────────────────────────────────────
++// Stamp the one message matching messageId (sourceId) `deletedByUser` and
++// broadcast 'message-delete' so clients strike that row.
++function markChatMessageDeleted(del) {
++  if (!del?.messageId) return false;
++  let found = false;
++  for (const widget of _widgets.values()) {
++    if (!Array.isArray(widget.data?.messages)) continue;
++    let changed = false;
++    const messages = widget.data.messages.map((m) => {
++      if (m.sourceId !== del.messageId || m.deletedByUser) return m;
++      changed = true;
++      return { ...m, deletedByUser: true };
++    });
++    if (changed) widget.data = { ...widget.data, messages };
++    found = found || changed;
++  }
++  if (found) {
++    broadcast({ type: 'message-delete', platform: del.platform, username: del.username, messageId: del.messageId, ts: Date.now() });
++  }
++  return found;
++}
++
+ /** Returns the raw widget Map (used by the dashboard-page builder + /state route). */
+ function _widgetsMap() {
+   return _widgets;
+@@ -164,6 +187,7 @@ module.exports = {
+   registerWidget,
+   updateWidget,
+   pushChatMessage,
++  markChatMessageDeleted,
+   getSortedWidgets,
+   getWidgetStateSnapshot,
+   _widgetsMap,
+diff --git a/src/plugins/index.js b/src/plugins/index.js
+index 9b72fa3..eb7f7e8 100755
+--- a/src/plugins/index.js
++++ b/src/plugins/index.js
+@@ -228,6 +228,11 @@ function setChatReply(chatReply) {
+ 
+ function getChatReply() { return _chatReply; }
+ 
++/** The chat-overlay plugin instance (null before plugins load) — used by index.js for self-delete row removal. */
++function getMessageOverlay() {
++  return _plugins.find(p => p.id === 'chat-overlay') ?? null;
++}
++
+ // Discord option type constants
+ const OPT_SUB_COMMAND       = 1;
+ const OPT_SUB_COMMAND_GROUP = 2;
+@@ -342,5 +347,5 @@ async function dispatchPluginCommand(name, optionValues = {}) {
+ module.exports = {
+   loadPlugins, initPlugins, getPluginCommands, getPluginCommandsMeta,
+   handlePluginInteraction, dispatchPluginCommand,
+-  runPipeline, setChatReply, getChatReply,
++  runPipeline, setChatReply, getChatReply, getMessageOverlay,
+ };
+\ No newline at end of file
+diff --git a/src/plugins/zchat-overlay/index.js b/src/plugins/zchat-overlay/index.js
+index 0b6d462..86e8bc8 100755
+--- a/src/plugins/zchat-overlay/index.js
++++ b/src/plugins/zchat-overlay/index.js
+@@ -141,9 +141,9 @@ _loadSettings();
+ // dashboard chat column can produce identical emote segments — see that
+ // module for the implementation.
+ 
+-function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor) {
++function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId) {
+   const segments = buildSegments(message, emotesTag, ytEmotes, thirdPartyEmotes);
+-  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null, levelColor: levelColor ?? null };
++  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null, levelColor: levelColor ?? null, sourceId: sourceId ?? null };
+ 
+   const list = state[platform];
+   list.push(entry);
+@@ -155,6 +155,25 @@ function pushMessage(platform, username, message, color, emotesTag, ytEmotes, th
+   updateSection('chat-overlay-combined', { messages: state.combined, showLevels: _showLevels });
+ }
+ 
++// Self-delete (issue #24): drop the one message matching sourceId from every
++// feed; rendered rows go via the 'msg-delete' event. Unlike a ban purge,
++// only this message leaves the overlay.
++function removeMessage(messageId) {
++  if (messageId == null) return 0;
++  let removed = 0;
++  for (const key of ['youtube', 'twitch', 'combined']) {
++    const before = state[key].length;
++    state[key] = state[key].filter((m) => m.sourceId !== messageId);
++    removed += before - state[key].length;
++  }
++  if (removed > 0) {
++    _broadcastSections();
++    broadcastEvent({ type: 'msg-delete', messageId });
++    log.info(`[chat-overlay] Removed ${removed} row(s) for self-deleted message ${messageId}.`);
++  }
++  return removed;
++}
++
+ // ─── Overlay sections ────────────────────────────────────────────────────────
+ 
+ for (const platform of ['youtube', 'twitch']) {
+@@ -378,6 +397,7 @@ function buildPage(mode) {
+     row.dataset.id = msg.id;
+     // Lowercased so the purge event (banned-users registry) can find rows.
+     row.dataset.username = String(msg.username || '').toLowerCase();
++    if (msg.sourceId != null) row.dataset.sid = String(msg.sourceId);
+ 
+     // Once the entrance animation completes, remove it so the transition
+     // can properly animate opacity/transform on fade-out
+@@ -486,6 +506,8 @@ function buildPage(mode) {
+           // drop every row they already have on screen (the feed is
+           // append-only, and processedIds would skip a re-sent snapshot).
+           purgeUsername(msg.username);
++        } else if (msg.type === 'msg-delete' && msg.messageId != null) {
++          removeMessageRow(String(msg.messageId));
+         }
+       } catch (_) {}
+     };
+@@ -501,6 +523,14 @@ function buildPage(mode) {
+     }
+   }
+ 
++  // Drop the one row matching a self-deleted message (issue #24).
++  function removeMessageRow(messageId) {
++    var rows = feed.querySelectorAll('.msg');
++    for (var i = rows.length - 1; i >= 0; i--) {
++      if (String(rows[i].dataset.sid || '') === messageId) rows[i].remove();
++    }
++  }
++
+   connect();
+ })();
+ </script>
+@@ -580,17 +610,17 @@ function init(context) {
+   queue.onMessage(msg => {
+     if (!msg) return;
+ 
+-    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor } = msg;
++    const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId } = msg;
+     if (!message || !username) return;
+     if (bannedUsers.isBanned(username)) return;
+ 
+     if (platform === 'youtube') {
+-      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor);
++      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor, sourceId);
+       return;
+     }
+ 
+     if (platform === 'twitch') {
+-      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor);
++      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor, sourceId);
+     }
+   });
+ }
+@@ -604,6 +634,9 @@ module.exports = {
+   // vm-compiles the generated client script to catch template breakage).
+   buildPage,
+ 
++  // Self-delete row removal (issue #24)
++  removeMessage,
++
+   // Level-badge toggle (also used by /overlay-levels)
+   setShowLevels,
+   getShowLevels,
+diff --git a/src/queue.js b/src/queue.js
+index c51f54e..3a26c1b 100755
+--- a/src/queue.js
++++ b/src/queue.js
+@@ -38,6 +38,9 @@ function _getPipeline() {
+ /** @type {Array<(msg: object) => void>} */
+ const _messageHandlers  = [];
+ 
++/** @type {Array<(del: { platform: string, username: string, messageId: string }) => void>} */
++const _messageDeleteHandlers = [];
++
+ /** @type {Array<(redeem: object) => void>} */
+ const _redeemHandlers   = [];
+ 
+@@ -46,6 +49,15 @@ const _donationHandlers = [];
+ 
+ // ── Registration (consumer API) ───────────────────────────────────────────
+ 
++/**
++ * Register a handler for author self-deletes (issue #24).
++ * @param {(del: { platform: string, username: string, messageId: string }) => void} fn
++ */
++function onMessageDelete(fn) {
++  if (typeof fn !== 'function') throw new TypeError('queue.onMessageDelete: handler must be a function');
++  _messageDeleteHandlers.push(fn);
++}
++
+ /**
+  * Register a handler to be called for every chat message.
+  * @param {(msg: { platform: string, username: string, message: string }) => void} fn
+@@ -140,6 +152,17 @@ async function pushMessage(msg) {
+   }
+ }
+ 
++/**
++ * Push an author self-delete event into the queue (issue #24): the one
++ * message is struck downstream; messageId is the platform chat item id.
++ * @param {{ platform: string, username: string, messageId: string }} del
++ */
++function pushMessageDelete(del) {
++  if (!del?.messageId) return;
++  log.debug(`[queue] delete | ${del.platform} | ${del.username}: ${del.messageId}`);
++  _dispatch(_messageDeleteHandlers, del, 'delete');
++}
++
+ /**
+  * Push a channel point redemption into the queue.
+  * @param {{ username: string, title: string, cost: number, input: string|null, timestamp: Date }} redeem
+@@ -217,11 +240,13 @@ function formatYtAmount(amount, currency) {
+ module.exports = {
+   // Consumer registration
+   onMessage,
++  onMessageDelete,
+   onRedeem,
+   onDonation,
+ 
+   // Producer push
+   pushMessage,
++  pushMessageDelete,
+   pushRedeem,
+   pushDonation,
+ 
+diff --git a/src/youtube.js b/src/youtube.js
+index c2db316..2b6f1f4 100755
+--- a/src/youtube.js
++++ b/src/youtube.js
+@@ -336,7 +336,8 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
+ 
+         if (!id || _isDuplicate(session, id) || !message) continue;
+         const ytEmotes = _extractYtEmotes(action.message);
+-        queue.pushMessage({ platform: 'youtube', videoId, username: displayName, channelId, message, ytEmotes: ytEmotes.length ? ytEmotes : undefined });
++        // sourceId lets a later self-delete (issue #24) match this exact message.
++        queue.pushMessage({ platform: 'youtube', videoId, username: displayName, channelId, message, sourceId: id, ytEmotes: ytEmotes.length ? ytEmotes : undefined });
+       }
+     } else {
+       for (const action of result?.actions ?? []) {
+diff --git a/src/yt-ban-watch.js b/src/yt-ban-watch.js
+index ec1c27d..84bf7a4 100644
+--- a/src/yt-ban-watch.js
++++ b/src/yt-ban-watch.js
+@@ -16,11 +16,11 @@
+  *   • markChatItemAsDeletedAction (retracted: false) / removeChatItemAction
+  *       — a single message moderated away. One is just tidy-up, so these
+  *         accumulate per author: ≥ YT_BAN_DELETED_THRESHOLD inside
+- *         YT_BAN_DELETED_WINDOW_MS → ban guess. A retracted:true action is
+- *         the author deleting their OWN message — never counted.
+- *
+- * Our own ytBan/ytTimeout also trigger these events server-side; the
+- * registry dedupes the double report (see banned-users.markBanned).
++ *         YT_BAN_DELETED_WINDOW_MS → ban guess. A self-delete (retracted:true,
++ *         or the named executor IS the author, issue #24) is announced as a
++ *         delete instead — never counted, never "banned by moderator".
++ *         Our own ytBan/ytTimeout also trigger these events server-side; the
++ *         registry dedupes the double report (see banned-users.markBanned).
+  *
+  * Honest limitations (it IS a guess):
+  *   • A timeout by another mod is invisible unless the mod ALSO removes
+@@ -43,6 +43,11 @@
+ const log = require('./logger');
+ const bannedUsers = require('./banned-users');
+ 
++// Self-delete announcement (issue #24), wired by index.js after the queue is
++// up (lazy wiring avoids a cycle yt-ban-watch → queue → plugins).
++let _emitDelete = null;
++function setMessageDeleteEmitter(fn) { _emitDelete = typeof fn === 'function' ? fn : null; }
++
+ const WATCH_ENABLED         = (process.env.YT_BAN_WATCH ?? '1') !== '0';
+ const SINGLE_DELETE_THRESHOLD = parseInt(process.env.YT_BAN_DELETED_THRESHOLD ?? '3', 10);
+ const SINGLE_DELETE_WINDOW_MS = parseInt(process.env.YT_BAN_DELETED_WINDOW_MS ?? String(5 * 60_000), 10);
+@@ -58,6 +63,7 @@ function _state(session) {
+       idRing: [],              // insertion order for the idToName cap
+       deleteCounts: new Map(), // channelId → { username, times: number[] }
+       countRing: [],           // insertion order for the counters cap
++      selfDeletedIds: new Set(), // ids already announced as self-deletes
+     };
+   }
+   return session._banWatch;
+@@ -102,9 +108,12 @@ function handleAction(session, action, videoId) {
+       // YouTube names the deleting moderator in the deletedStateMessage runs
+       // ("Message deleted by <mod>") — masterchat extracts it as
+       // action.executor; it becomes the dashboard's "banned by" label.
+-      return _singleDelete(session, action.targetId, !!action.retracted, videoId, action.executor);
++      return _singleDelete(session, action.targetId, videoId, {
++        retracted: !!action.retracted,
++        executor:  action.executor ?? null,
++      });
+     case 'removeChatItemAction':
+-      return _singleDelete(session, action.targetId, false, videoId, null);
++      return _singleDelete(session, action.targetId, videoId, { retracted: false, executor: null });
+     default:
+       return false;
+   }
+@@ -131,14 +140,41 @@ function _authorWipe(session, channelId, videoId) {
+   return true;
+ }
+ 
+-/** Single-message moderation: accumulate per author, guess at the threshold. */
+-function _singleDelete(session, targetId, retracted, videoId, executor) {
+-  if (retracted) return false; // author retracted their own message — not moderation
++/**
++ * Single-message moderation or self-delete (issue #24). A self-delete
++ * (retracted:true, or executor === author) is announced through the delete
++ * emitter and never counted; remaining deletes accumulate toward the ban
++ * threshold.
++ */
++function _singleDelete(session, targetId, videoId, { retracted, executor }) {
+   if (!SINGLE_DELETE_THRESHOLD || SINGLE_DELETE_THRESHOLD < 1) return false;
+   const bound = targetId && _state(session).idToName.get(targetId);
+   if (!bound || !bound.username) return false; // unknown/aged-out message — cannot attribute
+   if (bannedUsers.isBanned(bound.username)) return false; // already on the books
+ 
++  const selfDelete = retracted
++    || (executor && bound.username && String(executor).toLowerCase() === String(bound.username).toLowerCase());
++  if (selfDelete) {
++    const st = _state(session);
++    if (st.selfDeletedIds.has(targetId)) return false; // paired delete actions — announce once
++    st.selfDeletedIds.add(targetId);
++    if (st.selfDeletedIds.size > IDS_MAP_MAX) {
++      const drop = [...st.selfDeletedIds].slice(0, Math.floor(IDS_MAP_MAX / 2));
++      for (const id of drop) st.selfDeletedIds.delete(id);
++    }
++    log.info(
++      `[YouTube] Ban watcher: "${bound.username}" deleted their own message (${targetId}) — reporting delete, not a ban.`,
++    );
++    if (_emitDelete) {
++      try {
++        _emitDelete({ platform: 'youtube', username: bound.username, messageId: targetId });
++      } catch (err) {
++        log.error('[YouTube] Ban watcher: delete emitter failed:', err?.message ?? err);
++      }
++    }
++    return false;
++  }
++
+   const st = _state(session);
+   let counter = st.deleteCounts.get(bound.channelId || bound.username);
+   const now = Date.now();
+@@ -174,4 +210,4 @@ function _singleDelete(session, targetId, retracted, videoId, executor) {
+   return false;
+ }
+ 
+-module.exports = { handleAction, recordMessage };
++module.exports = { handleAction, recordMessage, setMessageDeleteEmitter };
+diff --git a/test/yt-ban-watch.test.js b/test/yt-ban-watch.test.js
+index bca9b6a..607abd2 100644
+--- a/test/yt-ban-watch.test.js
++++ b/test/yt-ban-watch.test.js
+@@ -6,7 +6,9 @@
+  *   • author-wide message wipe (markChatItemsByAuthorAsDeletedAction /
+  *     removeChatItemByAuthorAction) = ban guess → markBanned immediately
+  *   • repeated single-message deletes (≥ threshold within window) = ban guess
+- *   • retracted:true (author deleted their OWN message) never counts
++ *   • retracted:true (author deleted their OWN message) never counts — and
++ *     since issue #24 it ANNOUNCES a delete event instead (see
++ *     yt-self-delete.test.js for that surface)
+  *   • unknown authors (never spoke → no name) are logged and skipped
+  *   • our own ytBan double-report dedupes via the banned-users registry
+  *   • every mark flows into the same registry the dashboard/overlay consume
+diff --git a/test/yt-self-delete.test.js b/test/yt-self-delete.test.js
+new file mode 100644
+index 0000000..7acdbe2
+--- /dev/null
++++ b/test/yt-self-delete.test.js
+@@ -0,0 +1,309 @@
++'use strict';
++
++/**
++ * yt-self-delete.test.js — issue #24 regression: self-deletes are never
++ * "banned by moderator". A self-deleted message is announced as a delete,
++ * struck on the dashboard ("deleted by user") and dropped from the overlay,
++ * while genuine moderator deletions still ban-guess.
++ *
++ * Run: node test/yt-self-delete.test.js
++ */
++
++const assert = require('assert');
++const fs     = require('fs');
++const path   = require('path');
++const vm     = require('vm');
++
++let passed = 0, failed = 0;
++const tests = [];
++function test(name, fn) { tests.push({ name, fn }); }
++async function run() {
++  for (const { name, fn } of tests) {
++    let timer;
++    const timeout = new Promise((_, rej) => {
++      timer = setTimeout(() => rej(new Error('TEST TIMEOUT (5s)')), 5000);
++    });
++    try {
++      await Promise.race([fn(), timeout]);
++      passed++; console.log(`  ok  ${name}`);
++    } catch (e) {
++      failed++; console.error(`  FAIL ${name}\n      ${e.message}`);
++    } finally { clearTimeout(timer); }
++  }
++  console.log(`\n${passed} passed, ${failed} failed`);
++  process.exit(failed > 0 ? 1 : 0);
++}
++
++const BANS_FILE = path.join(__dirname, '..', 'src', 'bans.json');
++const priorBans = fs.existsSync(BANS_FILE) ? fs.readFileSync(BANS_FILE, 'utf8') : null;
++try { fs.unlinkSync(BANS_FILE); } catch {}
++
++const bannedUsers = require('../src/banned-users');
++const banWatch    = require('../src/yt-ban-watch');
++const queue       = require('../src/queue');
++
++function makeSession() { return { participantCache: new Map(), _banWatch: undefined }; }
++function cleanup() { for (const b of bannedUsers.listBanned()) bannedUsers.markUnbanned(b.username); }
++
++// Wired like index.js: watcher → queue.pushMessageDelete → this consumer.
++const deleteEvents = [];
++banWatch.setMessageDeleteEmitter((del) => queue.pushMessageDelete(del));
++queue.onMessageDelete((del) => deleteEvents.push(del));
++
++// ═════════════════════════════════════════════════════════════════════════════
++console.log('\n── watcher: self-deletes never ban, they announce ──');
++// ═════════════════════════════════════════════════════════════════════════════
++
++test('retracted:true self-delete emits a delete event, never a ban (issue #24)', () => {
++  cleanup();
++  const session = makeSession();
++  banWatch.recordMessage(session, { id: 'yt_msg_1', username: 'selfdeleter', channelId: 'UC_1' });
++  const marks = [];
++  const listener = (e) => marks.push(e);
++  bannedUsers.onBan(listener);
++  deleteEvents.length = 0;
++  try {
++    const marked = banWatch.handleAction(session, {
++      type: 'markChatItemAsDeletedAction', targetId: 'yt_msg_1', retracted: true,
++    }, 'vid');
++    assert.strictEqual(marked, false, 'a self-delete is not a ban mark');
++    assert.strictEqual(marks.length, 0, 'no markBanned may fire for a self-delete');
++    assert.strictEqual(deleteEvents.length, 1, 'one delete event');
++    assert.strictEqual(deleteEvents[0].platform, 'youtube');
++    assert.strictEqual(deleteEvents[0].username, 'selfdeleter');
++    assert.strictEqual(deleteEvents[0].messageId, 'yt_msg_1');
++    assert.strictEqual(bannedUsers.isBanned('selfdeleter'), false, 'viewer stays off the books');
++  } finally { bannedUsers.offBan(listener); }
++});
++
++test('THREE retracted self-deletes still never ban (old ban-guess path, issue #24)', () => {
++  cleanup();
++  const session = makeSession();
++  for (const id of ['o1', 'o2', 'o3']) {
++    banWatch.recordMessage(session, { id, username: 'shyviewer', channelId: 'UC_SHY' });
++  }
++  const marks = [];
++  const listener = (e) => marks.push(e);
++  bannedUsers.onBan(listener);
++  deleteEvents.length = 0;
++  try {
++    for (const id of ['o1', 'o2', 'o3']) {
++      banWatch.handleAction(session, { type: 'markChatItemAsDeletedAction', targetId: id, retracted: true }, 'vid');
++    }
++    assert.strictEqual(marks.length, 0, 'three own-message retracts must NOT trip the ban threshold');
++    assert.strictEqual(deleteEvents.length, 3, 'each retraction announces its own delete');
++    assert.strictEqual(bannedUsers.isBanned('shyviewer'), false);
++  } finally { bannedUsers.offBan(listener); }
++});
++
++test('executor === author (case-insensitive) is a self-delete, not moderation', () => {
++  cleanup();
++  const session = makeSession();
++  banWatch.recordMessage(session, { id: 'yt_msg_2', username: 'TidyViewer', channelId: 'UC_2' });
++  const marks = [];
++  const listener = (e) => marks.push(e);
++  bannedUsers.onBan(listener);
++  deleteEvents.length = 0;
++  try {
++    banWatch.handleAction(session, {
++      type: 'markChatItemAsDeletedAction',
++      targetId: 'yt_msg_2',
++      retracted: false,
++      executor: 'tidyviewer', // the named deleter IS the author
++    }, 'vid');
++    assert.strictEqual(marks.length, 0, 'the author deleting their own line is not a mod delete');
++    assert.strictEqual(deleteEvents.length, 1);
++    assert.strictEqual(deleteEvents[0].messageId, 'yt_msg_2');
++    assert.strictEqual(bannedUsers.isBanned('TidyViewer'), false);
++  } finally { bannedUsers.offBan(listener); }
++});
++
++test('a named OTHER moderator still counts toward the ban guess (unchanged)', () => {
++  cleanup();
++  const session = makeSession();
++  for (const id of ['g1', 'g2', 'g3']) {
++    banWatch.recordMessage(session, { id, username: 'spammy', channelId: 'UC_G' });
++  }
++  const marks = [];
++  const listener = (e) => marks.push(e);
++  bannedUsers.onBan(listener);
++  deleteEvents.length = 0;
++  try {
++    for (const id of ['g1', 'g2', 'g3']) {
++      banWatch.handleAction(session, {
++        type: 'markChatItemAsDeletedAction', targetId: id, retracted: false, executor: 'ModKevin',
++      }, 'vid');
++    }
++    assert.strictEqual(marks.length, 1, 'three mod-deleted messages still ban-guess');
++    assert.strictEqual(marks[0].bannedBy, 'ModKevin');
++    assert.strictEqual(deleteEvents.length, 0, 'mod deletes are not self-deletes — no delete events');
++  } finally { bannedUsers.offBan(listener); }
++});
++
++test('paired delete actions for one target announce exactly once (dedupe)', () => {
++  cleanup();
++  const session = makeSession();
++  banWatch.recordMessage(session, { id: 'yt_msg_3', username: 'dupuser', channelId: 'UC_3' });
++  deleteEvents.length = 0;
++  // markChatItemAsDeletedAction can be followed by removeChatItemAction for the same item.
++  banWatch.handleAction(session, { type: 'markChatItemAsDeletedAction', targetId: 'yt_msg_3', retracted: true }, 'vid');
++  banWatch.handleAction(session, { type: 'removeChatItemAction', targetId: 'yt_msg_3' }, 'vid');
++  assert.strictEqual(deleteEvents.length, 1, 'one announcement per self-deleted message');
++});
++
++test('self-delete of an unknown/aged-out message is skipped silently', () => {
++  cleanup();
++  const session = makeSession();
++  deleteEvents.length = 0;
++  const marked = banWatch.handleAction(session, {
++    type: 'markChatItemAsDeletedAction', targetId: 'ghost_id', retracted: true,
++  }, 'vid');
++  assert.strictEqual(marked, false);
++  assert.strictEqual(deleteEvents.length, 0, 'cannot attribute → nothing to announce');
++});
++
++// ═════════════════════════════════════════════════════════════════════════════
++console.log('\n── queue: pushMessageDelete routes to consumers ──');
++// ═════════════════════════════════════════════════════════════════════════════
++
++test('queue.pushMessageDelete routes to consumers (index.js wiring shape)', () => {
++  const seen = [];
++  const fn = (del) => seen.push(del);
++  queue.onMessageDelete(fn);
++  queue.pushMessageDelete({ platform: 'youtube', username: 'quser', messageId: 'yt_q_1' });
++  queue.pushMessageDelete({ platform: 'youtube', username: 'quser' }); // no messageId → dropped
++  assert.strictEqual(seen.length, 1);
++  assert.strictEqual(seen[0].messageId, 'yt_q_1');
++});
++
++// ═════════════════════════════════════════════════════════════════════════════
++console.log('\n── dashboard: the ONE row is struck, shows "deleted by user" ──');
++// ═════════════════════════════════════════════════════════════════════════════
++
++// Spy on the dashboard SSE broadcaster before widget-registry binds it
++// (same pattern as ban-visibility.test.js).
++const dashSse = require('../src/dashboard/sse');
++const broadcasts = [];
++const realDashBroadcast = dashSse.broadcast;
++dashSse.broadcast = (payload) => { broadcasts.push(payload); };
++const widgetRegistryPath = require.resolve('../src/dashboard/widget-registry.js');
++delete require.cache[widgetRegistryPath];
++const widgetRegistry = require(widgetRegistryPath);
++
++test('widget-registry stamps the matching row deletedByUser and broadcasts message-delete', () => {
++  cleanup();
++  widgetRegistry.registerWidget('chat-overlay-youtube', { title: 't', icon: '', order: 1, render: 'function render(){}' });
++  widgetRegistry.registerWidget('chat-overlay-combined', { title: 'c', icon: '', order: 2, render: 'function render(){}' });
++  widgetRegistry.pushChatMessage({ platform: 'youtube', username: 'selfdeleter', message: 'oops', sourceId: 'yt_msg_9' });
++  widgetRegistry.pushChatMessage({ platform: 'youtube', username: 'selfdeleter', message: 'keeps', sourceId: 'yt_msg_8' });
++  broadcasts.length = 0;
++
++  const found = widgetRegistry.markChatMessageDeleted({ platform: 'youtube', username: 'selfdeleter', messageId: 'yt_msg_9' });
++
++  assert.strictEqual(found, true, 'the stored row is matched by sourceId');
++  const msgs = widgetRegistry._widgetsMap().get('chat-overlay-youtube').data.messages;
++  const struck   = msgs.find((m) => m.sourceId === 'yt_msg_9');
++  const untouched = msgs.find((m) => m.sourceId === 'yt_msg_8');
++  assert.strictEqual(struck.deletedByUser, true, 'the self-deleted message is stamped');
++  assert.strictEqual(struck.banned, false, 'and is NOT marked banned');
++  assert.strictEqual(untouched.deletedByUser ?? false, false, 'their other message is untouched');
++  const evt = broadcasts.find((b) => b.type === 'message-delete');
++  assert.ok(evt, 'message-delete event broadcast to dashboard SSE clients');
++  assert.strictEqual(evt.messageId, 'yt_msg_9');
++  assert.strictEqual(evt.username, 'selfdeleter');
++});
++
++test('repeated marks are idempotent (one event, no double stamping)', () => {
++  cleanup();
++  broadcasts.length = 0;
++  widgetRegistry.pushChatMessage({ platform: 'youtube', username: 'selfdeleter', message: 'double', sourceId: 'yt_msg_10' });
++  const first  = widgetRegistry.markChatMessageDeleted({ platform: 'youtube', username: 'selfdeleter', messageId: 'yt_msg_10' });
++  const second = widgetRegistry.markChatMessageDeleted({ platform: 'youtube', username: 'selfdeleter', messageId: 'yt_msg_10' });
++  assert.strictEqual(first, true, 'first mark matches the stored row');
++  assert.strictEqual(second, false, 'second mark on the struck row is a no-op');
++  assert.strictEqual(broadcasts.filter((b) => b.type === 'message-delete').length, 1,
++    'exactly one message-delete event for the pair');
++});
++
++// ═════════════════════════════════════════════════════════════════════════════
++console.log('\n── OBS overlay: exactly the one row leaves ──');
++// ═════════════════════════════════════════════════════════════════════════════
++
++const overlayServer = require('../src/overlay-server');
++const overlayEvents = [];
++const realBroadcastEvent = overlayServer.broadcastEvent;
++overlayServer.broadcastEvent = (payload) => { overlayEvents.push(payload); };
++const zchatPath = require.resolve('../src/plugins/zchat-overlay/index.js');
++delete require.cache[zchatPath];
++const zchat = require(zchatPath);
++
++let overlayOnMessage = null;
++zchat.init({ queue: { onMessage: (fn) => { overlayOnMessage = fn; } } });
++
++test('overlay keeps the sourceId so a self-delete can target one row', () => {
++  overlayOnMessage({ platform: 'youtube', username: 'Tidy', message: 'keep', sourceId: 'ytA' });
++  overlayOnMessage({ platform: 'youtube', username: 'Tidy', message: 'gone', sourceId: 'ytB' });
++  const removed = zchat.removeMessage('ytB');
++  assert.strictEqual(removed, 2, 'the row leaves the youtube feed AND the combined feed');
++  const ev = overlayEvents.find((e) => e.type === 'msg-delete');
++  assert.ok(ev, 'msg-delete event goes to the live overlay pages');
++  assert.strictEqual(ev.messageId, 'ytB');
++});
++
++test('the viewer\'s OTHER rows stay — a self-delete is not a ban purge', () => {
++  const html = zchat.buildPage('youtube');
++  assert.ok(html.includes('removeMessageRow'), 'page script drops self-deleted rows');
++  assert.ok(html.includes("msg.type === 'msg-delete'"), 'page script handles the msg-delete event');
++  assert.ok(html.includes('dataset.sid'), 'rows carry their platform message id for the lookup');
++  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
++  for (const s of scripts) new vm.Script(s, { filename: 'overlay-self-delete.js' });
++});
++
++// ═════════════════════════════════════════════════════════════════════════════
++console.log('\n── dashboard page: chip + strike + SSE branch ──');
++// ═════════════════════════════════════════════════════════════════════════════
++
++test('dashboard page renders the "deleted by user" chip and message-delete branch', () => {
++  const { buildDashboardPage } = require('../src/dashboard/views/dashboard-page');
++  const html = buildDashboardPage({ widgets: [], commands: [], initialData: {} });
++  assert.ok(html.includes('.chat-msg--deleted'), 'self-deleted row CSS missing');
++  assert.ok(html.includes('.chat-delmeta'), '"deleted by user" chip CSS missing');
++  assert.ok(html.includes("'deleted by user'"), 'chip text missing');
++  assert.ok(html.includes('markDeletedInFeed'), 'live restyle helper missing');
++  assert.ok(html.includes("msg.type === 'message-delete'"), 'SSE message-delete branch missing');
++  assert.ok(html.includes('deletedByUser'), 'stamped rows must render struck on bootstrap');
++  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
++  for (const s of scripts) new vm.Script(s, { filename: 'dashboard-self-delete.js' });
++});
++
++// ═════════════════════════════════════════════════════════════════════════════
++console.log('\n── wiring needles (index.js / youtube.js) ──');
++// ═════════════════════════════════════════════════════════════════════════════
++
++test('needle guards: emitter wired, sourceId threaded, exported APIs exist', () => {
++  const idx = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
++  assert.ok(idx.includes('setMessageDeleteEmitter'), 'index.js must wire the watcher emitter');
++  assert.ok(idx.includes('queue.pushMessageDelete'), 'index.js must forward self-deletes into the queue');
++  assert.ok(idx.includes('onMessageDelete'), 'index.js must consume delete events');
++  assert.ok(idx.includes('markChatMessageDeleted'), 'index.js must strike the dashboard row');
++  const yt = fs.readFileSync(path.join(__dirname, '..', 'src', 'youtube.js'), 'utf8');
++  assert.ok(yt.includes('sourceId: id'), 'youtube.js must thread the chat item id as sourceId');
++  const q = fs.readFileSync(path.join(__dirname, '..', 'src', 'queue.js'), 'utf8');
++  assert.ok(q.includes('pushMessageDelete') && q.includes('onMessageDelete'), 'queue exports both sides');
++  const reg = fs.readFileSync(path.join(__dirname, '..', 'src', 'dashboard', 'widget-registry.js'), 'utf8');
++  assert.ok(reg.includes('markChatMessageDeleted'), 'widget-registry implements the stamp');
++  const overlay = fs.readFileSync(path.join(__dirname, '..', 'src', 'plugins', 'zchat-overlay', 'index.js'), 'utf8');
++  assert.ok(overlay.includes('removeMessage'), 'overlay implements removeMessage');
++});
++
++// ═════════════════════════════════════════════════════════════════════════════
++// Cleanup — restore spies, leave no test bans behind.
++// ═════════════════════════════════════════════════════════════════════════════
++
++cleanup();
++dashSse.broadcast = realDashBroadcast;
++overlayServer.broadcastEvent = realBroadcastEvent;
++if (priorBans !== null) fs.writeFileSync(BANS_FILE, priorBans);
++else { try { fs.unlinkSync(BANS_FILE); } catch {} }
++
++run();
