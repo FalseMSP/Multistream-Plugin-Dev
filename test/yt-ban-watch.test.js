@@ -6,7 +6,9 @@
  *   • author-wide message wipe (markChatItemsByAuthorAsDeletedAction /
  *     removeChatItemByAuthorAction) = ban guess → markBanned immediately
  *   • repeated single-message deletes (≥ threshold within window) = ban guess
- *   • retracted:true (author deleted their OWN message) never counts
+ *   • retracted:true (author deleted their OWN message) never counts — and
+ *     since issue #24 it ANNOUNCES a delete event instead (see
+ *     yt-self-delete.test.js for that surface)
  *   • unknown authors (never spoke → no name) are logged and skipped
  *   • our own ytBan double-report dedupes via the banned-users registry
  *   • every mark flows into the same registry the dashboard/overlay consume

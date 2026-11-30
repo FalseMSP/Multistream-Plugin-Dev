@@ -336,7 +336,8 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
 
         if (!id || _isDuplicate(session, id) || !message) continue;
         const ytEmotes = _extractYtEmotes(action.message);
-        queue.pushMessage({ platform: 'youtube', videoId, username: displayName, channelId, message, ytEmotes: ytEmotes.length ? ytEmotes : undefined });
+        // sourceId lets a later self-delete (issue #24) match this exact message.
+        queue.pushMessage({ platform: 'youtube', videoId, username: displayName, channelId, message, sourceId: id, ytEmotes: ytEmotes.length ? ytEmotes : undefined });
       }
     } else {
       for (const action of result?.actions ?? []) {

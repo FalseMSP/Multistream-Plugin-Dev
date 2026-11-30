@@ -16,11 +16,11 @@
  *   • markChatItemAsDeletedAction (retracted: false) / removeChatItemAction
  *       — a single message moderated away. One is just tidy-up, so these
  *         accumulate per author: ≥ YT_BAN_DELETED_THRESHOLD inside
- *         YT_BAN_DELETED_WINDOW_MS → ban guess. A retracted:true action is
- *         the author deleting their OWN message — never counted.
- *
- * Our own ytBan/ytTimeout also trigger these events server-side; the
- * registry dedupes the double report (see banned-users.markBanned).
+ *         YT_BAN_DELETED_WINDOW_MS → ban guess. A self-delete (retracted:true,
+ *         or the named executor IS the author, issue #24) is announced as a
+ *         delete instead — never counted, never "banned by moderator".
+ *         Our own ytBan/ytTimeout also trigger these events server-side; the
+ *         registry dedupes the double report (see banned-users.markBanned).
  *
  * Honest limitations (it IS a guess):
  *   • A timeout by another mod is invisible unless the mod ALSO removes
@@ -43,6 +43,11 @@
 const log = require('./logger');
 const bannedUsers = require('./banned-users');
 
+// Self-delete announcement (issue #24), wired by index.js after the queue is
+// up (lazy wiring avoids a cycle yt-ban-watch → queue → plugins).
+let _emitDelete = null;
+function setMessageDeleteEmitter(fn) { _emitDelete = typeof fn === 'function' ? fn : null; }
+
 const WATCH_ENABLED         = (process.env.YT_BAN_WATCH ?? '1') !== '0';
 const SINGLE_DELETE_THRESHOLD = parseInt(process.env.YT_BAN_DELETED_THRESHOLD ?? '3', 10);
 const SINGLE_DELETE_WINDOW_MS = parseInt(process.env.YT_BAN_DELETED_WINDOW_MS ?? String(5 * 60_000), 10);
@@ -58,6 +63,7 @@ function _state(session) {
       idRing: [],              // insertion order for the idToName cap
       deleteCounts: new Map(), // channelId → { username, times: number[] }
       countRing: [],           // insertion order for the counters cap
+      selfDeletedIds: new Set(), // ids already announced as self-deletes
     };
   }
   return session._banWatch;
@@ -102,9 +108,12 @@ function handleAction(session, action, videoId) {
       // YouTube names the deleting moderator in the deletedStateMessage runs
       // ("Message deleted by <mod>") — masterchat extracts it as
       // action.executor; it becomes the dashboard's "banned by" label.
-      return _singleDelete(session, action.targetId, !!action.retracted, videoId, action.executor);
+      return _singleDelete(session, action.targetId, videoId, {
+        retracted: !!action.retracted,
+        executor:  action.executor ?? null,
+      });
     case 'removeChatItemAction':
-      return _singleDelete(session, action.targetId, false, videoId, null);
+      return _singleDelete(session, action.targetId, videoId, { retracted: false, executor: null });
     default:
       return false;
   }
@@ -131,13 +140,40 @@ function _authorWipe(session, channelId, videoId) {
   return true;
 }
 
-/** Single-message moderation: accumulate per author, guess at the threshold. */
-function _singleDelete(session, targetId, retracted, videoId, executor) {
-  if (retracted) return false; // author retracted their own message — not moderation
+/**
+ * Single-message moderation or self-delete (issue #24). A self-delete
+ * (retracted:true, or executor === author) is announced through the delete
+ * emitter and never counted; remaining deletes accumulate toward the ban
+ * threshold.
+ */
+function _singleDelete(session, targetId, videoId, { retracted, executor }) {
   if (!SINGLE_DELETE_THRESHOLD || SINGLE_DELETE_THRESHOLD < 1) return false;
   const bound = targetId && _state(session).idToName.get(targetId);
   if (!bound || !bound.username) return false; // unknown/aged-out message — cannot attribute
   if (bannedUsers.isBanned(bound.username)) return false; // already on the books
+
+  const selfDelete = retracted
+    || (executor && bound.username && String(executor).toLowerCase() === String(bound.username).toLowerCase());
+  if (selfDelete) {
+    const st = _state(session);
+    if (st.selfDeletedIds.has(targetId)) return false; // paired delete actions — announce once
+    st.selfDeletedIds.add(targetId);
+    if (st.selfDeletedIds.size > IDS_MAP_MAX) {
+      const drop = [...st.selfDeletedIds].slice(0, Math.floor(IDS_MAP_MAX / 2));
+      for (const id of drop) st.selfDeletedIds.delete(id);
+    }
+    log.info(
+      `[YouTube] Ban watcher: "${bound.username}" deleted their own message (${targetId}) — reporting delete, not a ban.`,
+    );
+    if (_emitDelete) {
+      try {
+        _emitDelete({ platform: 'youtube', username: bound.username, messageId: targetId });
+      } catch (err) {
+        log.error('[YouTube] Ban watcher: delete emitter failed:', err?.message ?? err);
+      }
+    }
+    return false;
+  }
 
   const st = _state(session);
   let counter = st.deleteCounts.get(bound.channelId || bound.username);
@@ -174,4 +210,4 @@ function _singleDelete(session, targetId, retracted, videoId, executor) {
   return false;
 }
 
-module.exports = { handleAction, recordMessage };
+module.exports = { handleAction, recordMessage, setMessageDeleteEmitter };

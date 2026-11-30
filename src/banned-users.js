@@ -21,7 +21,9 @@
  *      message deletions) is treated as a ban guess. Heuristic limits: a
  *      timeout without message removal stays invisible, and the viewer
  *      must have spoken so we can attribute a name. Twitch has no such
- *      gap (IRC catches everyone).
+ *      gap (IRC catches everyone). A self-deleted message (issue #24) is
+ *      not moderation and never reaches this registry — yt-ban-watch routes
+ *      it through queue.pushMessageDelete instead.
  *   Every entry also carries bannedBy — who issued the ban: 'dashboard',
  *   'repeat-ban plugin', the moderator display name YouTube reports as the
  *   executor of a single-message deletion, or the anonymous 'a Twitch

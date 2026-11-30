@@ -145,6 +145,29 @@ bannedUsers.onBan((entry) => {
   });
 });
 
+// ── Author self-deletes (issue #24) ───────────────────────────────────────────
+// Stamp the one message matching messageId (sourceId) `deletedByUser` and
+// broadcast 'message-delete' so clients strike that row.
+function markChatMessageDeleted(del) {
+  if (!del?.messageId) return false;
+  let found = false;
+  for (const widget of _widgets.values()) {
+    if (!Array.isArray(widget.data?.messages)) continue;
+    let changed = false;
+    const messages = widget.data.messages.map((m) => {
+      if (m.sourceId !== del.messageId || m.deletedByUser) return m;
+      changed = true;
+      return { ...m, deletedByUser: true };
+    });
+    if (changed) widget.data = { ...widget.data, messages };
+    found = found || changed;
+  }
+  if (found) {
+    broadcast({ type: 'message-delete', platform: del.platform, username: del.username, messageId: del.messageId, ts: Date.now() });
+  }
+  return found;
+}
+
 /** Returns the raw widget Map (used by the dashboard-page builder + /state route). */
 function _widgetsMap() {
   return _widgets;
@@ -164,6 +187,7 @@ module.exports = {
   registerWidget,
   updateWidget,
   pushChatMessage,
+  markChatMessageDeleted,
   getSortedWidgets,
   getWidgetStateSnapshot,
   _widgetsMap,
