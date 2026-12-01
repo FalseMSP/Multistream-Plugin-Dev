@@ -144,6 +144,12 @@ function _buildMachine() {
     sectionId: 'budgetgacha',
     lootTable: LOOT_TABLE,
     clock: require('../../fsm').REAL_CLOCK,
+    // GACHA_FAST_TIMINGS=1 compresses the choreography ~10x for the
+    // plugin-integration tests (real-clock end-to-end runs). Unset keeps
+    // the legacy 8s/14s cadence.
+    timings: process.env.GACHA_FAST_TIMINGS === '1'
+      ? { revealMs: 800, idleMs: 1400, betweenMs: 150 }
+      : undefined,
 
     // ── VARIANT ANIMATION POLICY (what keeps budgetgacha ≠ gacha) ──────────
     // All pulls use the same video, regardless of rarity or dud.

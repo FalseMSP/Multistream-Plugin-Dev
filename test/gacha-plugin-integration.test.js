@@ -18,6 +18,12 @@
 const assert = require('assert');
 const { ManualClock } = require('../src/fsm');
 
+// Compressed choreography for the REAL-clock tests below: the plugin builds
+// its machine with timings from GACHA_FAST_TIMINGS (reveal 800ms / idle
+// 1400ms / between 150ms) so the end-to-end waits shrink ~10x and stop
+// flaking on timer slippage under load. Must be set BEFORE the plugin loads.
+process.env.GACHA_FAST_TIMINGS = '1';
+
 // ── Stub overlay-server BEFORE the plugin (and its shared machine) load ────
 const framesBySection = {};
 const registeredSections = {};
@@ -72,11 +78,23 @@ test('wired plugin: full pull via public API emits legacy SSE frames', async () 
     pushRedeem: (r) => redeemLog.push(r),
   };
 
-  gacha.init({ queue: fakeQueue });
-  gacha.onChatReady({ twitch: async () => {}, youtube: async () => {} });
-
   // Pull for alice (standard). REAL clock: we wait for the real choreography.
-  gacha.triggerPull({ user: 'alice', isPremium: false });
+  // The loot roll is pinned to a NON-dud outcome: duds (15.88% odds) dispatch
+  // no synthetic redeem, which used to make this test flake whenever the
+  // roll landed on one. The pin must wrap BOTH init() and triggerPull() —
+  // the machine captures its rng (cfg.rng ?? Math.random) at BUILD time, so
+  // pinning after init leaves the machine holding the real generator.
+  // Math.random() → 0 lands the weighted roll on the first table entry
+  // ('Play your GD Level', a guaranteed-redeem item).
+  const realRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    gacha.init({ queue: fakeQueue });
+    gacha.onChatReady({ twitch: async () => {}, youtube: async () => {} });
+    gacha.triggerPull({ user: 'alice', isPremium: false });
+  } finally {
+    Math.random = realRandom;
+  }
 
   // pulling frame is synchronous.
   assert.strictEqual(gachaFrames.length, 1, 'pulling frame immediate');
@@ -85,14 +103,16 @@ test('wired plugin: full pull via public API emits legacy SSE frames', async () 
   assert.ok(gachaFrames[0].videoFile.startsWith('/gachavids/'), 'per-rarity video: ' + gachaFrames[0].videoFile);
   assert.notStrictEqual(gachaFrames[0].videoFile, '/gachavids/gacha-at-home.mp4');
 
-  // Wait for the reveal (8s) + idle (14s) with real timers.
-  await sleep(8500);
+  // Wait for the reveal (800ms fast / 8s legacy) + idle with real timers.
+  // Generous slack over the configured reveal so a loaded CI box never
+  // fires the assert before the frame lands.
+  await sleep(1600);
   assert.strictEqual(gachaFrames[1].state, 'result');
   assert.strictEqual(gachaFrames[1].result.user, 'alice');
   assert.ok(redeemLog.length >= 1, 'synthetic redeem dispatched at reveal');
   assert.strictEqual(redeemLog[0]._fromGacha, true);
 
-  await sleep(6000);
+  await sleep(1200);
   assert.strictEqual(gachaFrames[2].state, 'idle');
 
   // Restore patched exports for subsequent tests.
@@ -110,7 +130,7 @@ test('wired plugin: onResult listeners fire (gacha-results contract)', async () 
 
   gacha.init({ queue: { onRedeem: () => {}, onDonation: () => {}, pushRedeem: () => {} } });
   gacha.triggerPull({ user: 'bob', isPremium: true });
-  await sleep(8500);
+  await sleep(1600);
   assert.strictEqual(results.length, 1);
   assert.strictEqual(results[0].user, 'bob');
   assert.ok(results[0].id >= 1, 'monotonic result id');

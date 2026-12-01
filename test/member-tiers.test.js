@@ -22,7 +22,14 @@ const memberTiers = require('../src/plugins/member-tiers');
 assert.strictEqual(memberTiers.tierFromTwitchBadges('subscriber/3,vip/0'), 3, 'T3 badge → tier 3');
 assert.strictEqual(memberTiers.tierFromTwitchBadges('subscriber/1'), 1, 'T1 badge → tier 1');
 assert.strictEqual(memberTiers.tierFromTwitchBadges('subscriber/2'), 2, 'T2 badge → tier 2');
-assert.strictEqual(memberTiers.tierFromTwitchBadges('founder/0'), 1, 'founder → tier 1 (paying supporter)');
+// Founder → T3 (founders show founder/0 INSTEAD of a subscriber badge; they
+// are long-tenure paying supporters and get the full T3 treatment).
+assert.strictEqual(memberTiers.tierFromTwitchBadges('founder/0'), 3, 'founder → tier 3');
+assert.strictEqual(memberTiers.tierFromTwitchBadges('founder/0,subscriber/1'), 3, 'founder outranks a riding subscriber/1 badge');
+// tmi.js object form (tags.badges = { subscriber: '3', founder: '0' }).
+assert.strictEqual(memberTiers.tierFromTwitchBadges({ subscriber: '2' }), 2, 'object-form badges → tier 2');
+assert.strictEqual(memberTiers.tierFromTwitchBadges({ founder: '0' }), 3, 'object-form founder → tier 3');
+assert.strictEqual(memberTiers.tierFromTwitchBadges({ vip: '0' }), 0, 'object-form non-sub badges → 0');
 assert.strictEqual(memberTiers.tierFromTwitchBadges('vip/0'), 0, 'non-sub badges → 0');
 assert.strictEqual(memberTiers.tierFromTwitchBadges(''), 0, 'no badges → 0');
 
@@ -60,6 +67,36 @@ assert.strictEqual(memberTiers.multiplierFor('T3VIEWER'), 5, 'lookup is case-ins
   });
   assert.strictEqual(t2msg.message.memberTier, 2, 'Twitch badge stamped onto message');
   assert.strictEqual(memberTiers.getTier('BadgeUser'), 2, 'tier recorded from chat badge');
+
+  // Founder chat: tier 3 + the founder flag for the crown badge.
+  const fmsg = await memberTiers.processMessage({
+    platform: 'twitch', username: 'FounderUser', message: 'hello',
+    twitchBadges: 'founder/0,moderator/1',
+  });
+  assert.strictEqual(fmsg.message.memberTier, 3, 'founder stamped as tier 3');
+  assert.strictEqual(fmsg.message.memberIsFounder, true, 'founder flag stamped for the crown badge');
+  assert.strictEqual(fmsg.message.memberIsMod, true, 'mod flag stamped from badges tag');
+  assert.strictEqual(memberTiers.getTier('FounderUser'), 3, 'founder recorded as tier 3');
+
+  // The CREATOR (Twitch broadcaster/1, no sub badge of their own) is tier 3
+  // by definition, flagged for the broadcaster camera icon.
+  const bcMsg = await memberTiers.processMessage({
+    platform: 'twitch', username: 'TheCreator', message: 'hi chat',
+    twitchBadges: 'broadcaster/1',
+  });
+  assert.strictEqual(bcMsg.message.memberTier, 3, 'broadcaster stamped as tier 3');
+  assert.strictEqual(bcMsg.message.memberIsBroadcaster, true, 'broadcaster flag stamped for the camera icon');
+  assert.strictEqual(memberTiers.getTier('TheCreator'), 3, 'broadcaster recorded as tier 3');
+  assert.strictEqual(memberTiers.multiplierFor('TheCreator'), 5, 'creator gets the ×5 T3 boost');
+
+  // Same on YouTube: the channel owner (masterchat isOwner) is tier 3.
+  const ytOwnerMsg = await memberTiers.processMessage({
+    platform: 'youtube', username: 'YtCreator', message: 'hello everyone',
+    ytIsOwner: true,
+  });
+  assert.strictEqual(ytOwnerMsg.message.memberTier, 3, 'YT owner stamped as tier 3');
+  assert.strictEqual(ytOwnerMsg.message.memberIsBroadcaster, true, 'YT owner flagged as broadcaster');
+  assert.strictEqual(ytOwnerMsg.message.memberIsMod, true, 'YT owner also carries the mod flag (render suppresses the sword)');
 
   // Same viewer chats later WITHOUT the badge → lapse clears the tier.
   await memberTiers.processMessage({

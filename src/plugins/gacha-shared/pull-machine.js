@@ -51,9 +51,12 @@ const { Machine } = require('../../fsm');
 
 // Legacy timing constants (verified against both plugins):
 //   reveal at 8000ms, idle at 14000ms, 1500ms breath before a queued pull.
-const REVEAL_MS   = 8000;
-const IDLE_MS     = 14000;
-const BETWEEN_MS  = 1500;
+// Overridable per-machine via cfg.timings — used by the plugin-integration
+// tests (GACHA_FAST_TIMINGS=1) to compress the choreography ~10x so real-
+// clock end-to-end runs stay fast and don't flake on timer slippage.
+const DEFAULT_REVEAL_MS  = 8000;
+const DEFAULT_IDLE_MS    = 14000;
+const DEFAULT_BETWEEN_MS = 1500;
 const MAX_GRID_SIZE = 25;
 
 /**
@@ -79,6 +82,10 @@ function createGachaMachine(cfg) {
   const maxGrid   = (cfg.grid && cfg.grid.maxGridSize) || MAX_GRID_SIZE;
   const dudCount  = cfg.dudCount ?? 0;
   const doLog     = cfg.onLog || (() => {});
+  // Timing profile: legacy defaults unless cfg.timings overrides (tests).
+  const REVEAL_MS  = cfg.timings?.revealMs  ?? DEFAULT_REVEAL_MS;
+  const IDLE_MS    = cfg.timings?.idleMs    ?? DEFAULT_IDLE_MS;
+  const BETWEEN_MS = cfg.timings?.betweenMs ?? DEFAULT_BETWEEN_MS;
 
   if (!sectionId) throw new Error('gacha machine: sectionId is required');
   if (typeof cfg.videoFor !== 'function') throw new Error('gacha machine: videoFor(item, rng) is required');
@@ -352,8 +359,9 @@ function createGachaMachine(cfg) {
 
 module.exports = {
   createGachaMachine,
-  REVEAL_MS,
-  IDLE_MS,
-  BETWEEN_MS,
+  // Legacy default timings (per-machine values come from cfg.timings now).
+  REVEAL_MS:  DEFAULT_REVEAL_MS,
+  IDLE_MS:    DEFAULT_IDLE_MS,
+  BETWEEN_MS: DEFAULT_BETWEEN_MS,
   MAX_GRID_SIZE,
 };

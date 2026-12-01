@@ -198,8 +198,10 @@ function resolveColor(username, nativeColor) {
 
   // 3. Brand-new viewer with no color at all: assign a random default from
   //    the Twitch palette and persist it so it's stable across messages,
-  //    sessions and restarts ("random by default").
-  const pick = PALETTE[Math.floor(Math.random() * PALETTE.length)];
+  //    sessions and restarts ("random by default"). The rainbow sentinel is
+  //    EXCLUDED — it's a T3-gated perk (issue #27), never a free random pick.
+  const pool = PALETTE.filter(c => c.hex !== 'rainbow');
+  const pick = pool[Math.floor(Math.random() * pool.length)];
   _colors.set(key, { color: pick.hex, source: 'random' });
   _scheduleSave();
   log.debug(`[user-colors] Assigned random default color to ${key}: ${pick.title} ${pick.hex}`);
@@ -217,7 +219,10 @@ function _normalizeName(raw) {
 function _paletteListText(currentHex) {
   const names = PALETTE.map(c => c.name).join(', ');
   const cur   = PALETTE.find(c => c.hex === currentHex?.toUpperCase());
-  const tail  = cur ? ` · yours: ${cur.title}` : ' · set: !color <name>';
+  // Compact "yours" tail — the rainbow entry's long title would overflow
+  // YouTube's 200-char message cap, so the tier note is dropped here (the
+  // !color denial already explains the T3 gate).
+  const tail  = cur ? ` · yours: ${cur.name === 'rainbow' ? 'Rainbow' : cur.title}` : ' · set: !color <name>';
   return `🎨 Colors: ${names}${tail}`;
 }
 

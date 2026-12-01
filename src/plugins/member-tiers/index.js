@@ -15,15 +15,19 @@
  * ── Where tier data comes from ───────────────────────────────────────────────
  *   • Twitch IRC chat messages: tmi.js exposes per-message tags. The
  *     `badges` tag carries "subscriber/1" | "subscriber/2" | "subscriber/3"
- *     for currently-subscribed viewers (founder uses "founder/0" — mapped
- *     to tier 1, they are paying supporters too).
+ *     for currently-subscribed viewers; founders show "founder/0" instead
+ *     (no subscriber badge while founder status is active) and are mapped
+ *     to tier 3 — founders are long-tenure paying supporters and get the
+ *     full T3 treatment. The channel creator ("broadcaster/1") is tier 3
+ *     by definition: every T3 perk is theirs by right.
  *   • Twitch EventSub channel.subscribe / channel.subscription.message:
  *     event.tier is "1000" | "2000" | "3000".
  *   • YouTube chat actions: masterchat parses authorBadges for us; a
  *     member's chat carries Badges.membership = { status, since, thumbnail }.
  *     `status` is the tier NAME YouTube shows ("Member", "Member (6 months)",
  *     or for multi-level channels the level names like "Tier 2"). Only
- *     multi-level channels expose `level` on membership actions.
+ *     multi-level channels expose `level` on membership actions. The
+ *     channel owner (Badges.isOwner) is tier 3 by definition.
  *
  * ── Persistence ──────────────────────────────────────────────────────────────
  *   src/plugins/member-tiers/member-tiers.json
@@ -134,22 +138,34 @@ function _loadTiers() {
 
 /**
  * Subscriber tier from a Twitch IRC `badges` tag value like
- * "broadcaster/1,subscriber/3,vip/0". Founder → tier 1 (they are paying
- * supporters). Returns 0 when not subscribed.
- * @param {string} badgesTag raw badges tag ("" if none)
+ * "broadcaster/1,subscriber/3,vip/0" (tmi.js also exposes an object form
+ * { subscriber: '3' } — both accepted). Founders show "founder/0" INSTEAD of
+ * a subscriber badge while their founder status is active, so founder maps
+ * to tier 3: founders are long-tenure paying supporters and get the full
+ * T3 treatment (5× XP/points boost, rainbow unlock, gold badge). Returns 0
+ * when not subscribed.
+ * @param {string|Object} badgesTag raw badges tag ("" / {} if none)
  * @returns {0|1|2|3}
  */
 function tierFromTwitchBadges(badgesTag) {
   if (!badgesTag) return 0;
-  for (const part of String(badgesTag).split(',')) {
+  // Normalise: object form ({subscriber: '3', founder: '0'}) → "key/ver" pairs.
+  let parts;
+  if (typeof badgesTag === 'object') {
+    parts = Object.entries(badgesTag).map(([name, ver]) => `${name}/${ver}`);
+  } else {
+    parts = String(badgesTag).split(',');
+  }
+  let subscriberTier = 0;
+  for (const part of parts) {
     const [name, ver] = part.split('/');
+    if (name === 'founder') return 3; // founder outranks whatever sub badge rides along
     if (name === 'subscriber') {
       const v = parseInt(ver, 10);
-      return (v === 2 || v === 3) ? v : 1;
+      subscriberTier = (v === 2 || v === 3) ? v : 1;
     }
-    if (name === 'founder') return 1;
   }
-  return 0;
+  return subscriberTier;
 }
 
 /**
@@ -272,17 +288,31 @@ async function processMessage(msg) {
   let tier     = 0;
   let isMod    = false;
   let isVerified = false;
+  let isFounder  = false;
+  let isBroadcaster = false;
 
   if (platform === 'twitch') {
+    const badgesRaw = typeof msg.twitchBadges === 'object' && msg.twitchBadges !== null
+      ? Object.entries(msg.twitchBadges).map(([n, v]) => `${n}/${v}`).join(',')
+      : String(msg.twitchBadges ?? '');
     tier = tierFromTwitchBadges(msg.twitchBadges);
     // founder/subscriber both live in the badges tag; moderator too
-    isMod = /(?:^|,)(?:moderator|broadcaster)\/\d/.test(String(msg.twitchBadges ?? ''));
-    isVerified = /(?:^|,)partner\/\d/.test(String(msg.twitchBadges ?? ''));
+    isBroadcaster = /(?:^|,)broadcaster\/\d/.test(badgesRaw);
+    isFounder = /(?:^|,)founder\/\d/.test(badgesRaw);
+    isMod = /(?:^|,)(?:moderator|broadcaster)\/\d/.test(badgesRaw);
+    isVerified = /(?:^|,)partner\/\d/.test(badgesRaw);
   } else {
     tier = tierFromYtStatus(msg.ytMembershipStatus);
-    isMod = !!msg.ytIsModerator;
+    isBroadcaster = !!msg.ytIsOwner;
+    isMod = !!msg.ytIsModerator || !!msg.ytIsOwner;
     isVerified = !!msg.ytIsVerified;
   }
+  // The creator IS the channel: tier 3 (the max) regardless of badges —
+  // they don't subscribe to themselves, but every T3 perk (5× boost,
+  // rainbow unlock, gold tier styling) is theirs by right. The render
+  // surfaces swap the supporter icon for the broadcaster icon via the
+  // memberIsBroadcaster flag.
+  if (isBroadcaster) tier = 3;
 
   if (tier > 0) {
     recordTier(username, tier, platform);
@@ -298,9 +328,13 @@ async function processMessage(msg) {
       ...msg,
       memberTier: tier || undefined,
       // Badge flags (issue #30) — flattened scalars survive the queue's JSON
-      // round-trip to the dashboard / overlay render surfaces.
+      // round-trip to the dashboard / overlay render surfaces. memberIsFounder
+      // swaps the sub star for the founder crown; memberIsBroadcaster swaps
+      // it for the broadcaster icon.
       memberIsMod:      isMod || undefined,
       memberIsVerified: isVerified || undefined,
+      memberIsFounder:  isFounder || undefined,
+      memberIsBroadcaster: isBroadcaster || undefined,
     },
   };
 }
