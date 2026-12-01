@@ -141,13 +141,14 @@ _loadSettings();
 // dashboard chat column can produce identical emote segments — see that
 // module for the implementation.
 
-function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId, memberTier, isMod, isVerified, paid) {
+function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId, memberTier, isMod, isVerified, paid, isFounder, isBroadcaster) {
   const segments = buildSegments(message, emotesTag, ytEmotes, thirdPartyEmotes);
   const entry = {
     id: ++msgId, platform, username, message, color: color ?? '', segments,
     level: level ?? null, levelColor: levelColor ?? null, sourceId: sourceId ?? null,
     // Member tier + badges (issues #28/#30) + paid highlight (issue #29).
     memberTier: memberTier ?? null, isMod: !!isMod, isVerified: !!isVerified, paid: !!paid,
+    isFounder: !!isFounder, isBroadcaster: !!isBroadcaster,
   };
 
   const list = state[platform];
@@ -202,10 +203,37 @@ for (const platform of ['youtube', 'twitch']) {
         var rgb = isNaN(n) ? '255,209,102' : (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
         return '<span style="font-size:10px;color:' + c + ';background:rgba(' + rgb + ',0.12);border:1px solid rgba(' + rgb + ',0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>';
       }
+      // Supporter / mod / verified badges (issue #30, Twitch iconography) —
+      // inline SVGs, tier-coloured, LEFT of the username. Founder swaps the
+      // star for the crown (founders read as T3); the creator gets the gold
+      // broadcaster camera instead (and no mod sword — the camera says it).
+      var SUB_STAR = '<path d="M8 0l1.2 2.6L11.5 1.3 11 4.3l3-.6-1.4 2.4 3 1.4-2.7 1.4 1.6 2.3-3-.4.2 3-2.4-1.6L8 15l-1.3-2.8-2.4 1.6.2-3-3 .4 1.6-2.3L.4 7.5l3-1.4L2 3.7l3 .6L4.5 1.3 6.8 2.6z"/>';
+      var CROWN = '<path d="M1.5 4l2.8 2L8 1.5 11.7 6l2.8-2-1 7.2a1.5 1.5 0 0 1-1.5 1.3H4a1.5 1.5 0 0 1-1.5-1.3zM4 13.6h8v1a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>';
+      var CAM = '<path d="M10.5 5.5l3.2-1.8a.8.8 0 0 1 1.3.7v7.2a.8.8 0 0 1-1.3.7l-3.2-1.8V12a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1zM3 5v6h5.5V5z"/>';
+      var SWORD = '<path d="M13.7 1.5l.8.8-6.2 6.2.9.9-1.5 1.5-.9-.9-2 2a1 1 0 0 1-1.4 0l-.5-.5-1.4 3 3-1.4-.5-.5a1 1 0 0 1 0-1.4l2-2-.9-.9L6.6 6l.9.9z"/>';
+      var CHECK = '<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zm3.3 5.3a1 1 0 0 0-1.4 0L6.8 8.4 5.4 7a1 1 0 1 0-1.4 1.4l2.1 2.1a1 1 0 0 0 1.4 0l4.5-4.5a1 1 0 0 0 0-1.4z" fill-rule="evenodd"/>';
+      var SHIELD = '<path d="M8 0l6 2.2v4.2c0 3.9-2.6 7.4-6 9.6-3.4-2.2-6-5.7-6-9.6V2.2zM8 2.4L3.8 3.9v2.6c0 2.8 1.7 5.4 4.2 7.1 2.5-1.7 4.2-4.3 4.2-7.1V3.9z" fill-rule="evenodd"/>';
+      function icon(path, color, title) {
+        return '<svg viewBox="0 0 16 16" width="12" height="12" fill="' + color + '" style="vertical-align:-2px;margin-right:2px" aria-hidden="true"><title>' + esc(title) + '</title>' + path + '</svg>';
+      }
+      function badges(m) {
+        var out = '';
+        if (m.isBroadcaster) {
+          out += icon(CAM, '#ffd166', 'Broadcaster — Tier 3');
+        } else if (m.memberTier) {
+          var col = m.memberTier >= 3 ? '#ffd166' : (m.memberTier === 2 ? '#c0c0c0' : '#b9bbbe');
+          out += icon(m.isFounder ? CROWN : (m.platform === 'youtube' ? SHIELD : SUB_STAR), col,
+            (m.isFounder ? 'Founder' : (m.platform === 'youtube' ? 'Channel member' : 'Subscriber')) + ' — Tier ' + m.memberTier);
+        }
+        if (m.isMod && !m.isBroadcaster) out += icon(SWORD, '#00ff7f', 'Moderator');
+        if (m.isVerified) out += icon(CHECK, '#7ec8ff', 'Verified');
+        return out;
+      }
       const last = data?.messages?.slice(-3) ?? [];
       if (!last.length) { el.textContent = 'No messages yet.'; return; }
       el.innerHTML = last.map(m =>
         '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+        badges(m) +
         '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
         ((data.showLevels !== false && m.level) ? lvBadge(m) : '') +
         ': ' + esc(m.message) + '</div>'
@@ -234,10 +262,36 @@ const combinedOpts = {
         var rgb = isNaN(n) ? '255,209,102' : (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
         return '<span style="font-size:10px;color:' + c + ';background:rgba(' + rgb + ',0.12);border:1px solid rgba(' + rgb + ',0.35);border-radius:3px;padding:0 3px;margin-left:2px">Lv ' + esc(String(m.level)) + '</span>';
       }
+      // Supporter / mod / verified badges (issue #30, Twitch iconography) —
+      // same icon set as the per-platform widget, LEFT of the username;
+      // creator gets the gold broadcaster camera (no mod sword).
+      var SUB_STAR = '<path d="M8 0l1.2 2.6L11.5 1.3 11 4.3l3-.6-1.4 2.4 3 1.4-2.7 1.4 1.6 2.3-3-.4.2 3-2.4-1.6L8 15l-1.3-2.8-2.4 1.6.2-3-3 .4 1.6-2.3L.4 7.5l3-1.4L2 3.7l3 .6L4.5 1.3 6.8 2.6z"/>';
+      var CROWN = '<path d="M1.5 4l2.8 2L8 1.5 11.7 6l2.8-2-1 7.2a1.5 1.5 0 0 1-1.5 1.3H4a1.5 1.5 0 0 1-1.5-1.3zM4 13.6h8v1a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>';
+      var CAM = '<path d="M10.5 5.5l3.2-1.8a.8.8 0 0 1 1.3.7v7.2a.8.8 0 0 1-1.3.7l-3.2-1.8V12a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1zM3 5v6h5.5V5z"/>';
+      var SWORD = '<path d="M13.7 1.5l.8.8-6.2 6.2.9.9-1.5 1.5-.9-.9-2 2a1 1 0 0 1-1.4 0l-.5-.5-1.4 3 3-1.4-.5-.5a1 1 0 0 1 0-1.4l2-2-.9-.9L6.6 6l.9.9z"/>';
+      var CHECK = '<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zm3.3 5.3a1 1 0 0 0-1.4 0L6.8 8.4 5.4 7a1 1 0 1 0-1.4 1.4l2.1 2.1a1 1 0 0 0 1.4 0l4.5-4.5a1 1 0 0 0 0-1.4z" fill-rule="evenodd"/>';
+      var SHIELD = '<path d="M8 0l6 2.2v4.2c0 3.9-2.6 7.4-6 9.6-3.4-2.2-6-5.7-6-9.6V2.2zM8 2.4L3.8 3.9v2.6c0 2.8 1.7 5.4 4.2 7.1 2.5-1.7 4.2-4.3 4.2-7.1V3.9z" fill-rule="evenodd"/>';
+      function icon(path, color, title) {
+        return '<svg viewBox="0 0 16 16" width="12" height="12" fill="' + color + '" style="vertical-align:-2px;margin-right:2px" aria-hidden="true"><title>' + esc(title) + '</title>' + path + '</svg>';
+      }
+      function badges(m) {
+        var out = '';
+        if (m.isBroadcaster) {
+          out += icon(CAM, '#ffd166', 'Broadcaster — Tier 3');
+        } else if (m.memberTier) {
+          var col = m.memberTier >= 3 ? '#ffd166' : (m.memberTier === 2 ? '#c0c0c0' : '#b9bbbe');
+          out += icon(m.isFounder ? CROWN : (m.platform === 'youtube' ? SHIELD : SUB_STAR), col,
+            (m.isFounder ? 'Founder' : (m.platform === 'youtube' ? 'Channel member' : 'Subscriber')) + ' — Tier ' + m.memberTier);
+        }
+        if (m.isMod && !m.isBroadcaster) out += icon(SWORD, '#00ff7f', 'Moderator');
+        if (m.isVerified) out += icon(CHECK, '#7ec8ff', 'Verified');
+        return out;
+      }
       const last = data?.messages?.slice(-3) ?? [];
       if (!last.length) { el.textContent = 'No messages yet.'; return; }
       el.innerHTML = last.map(m =>
         '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
+        badges(m) +
         '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
         ((data.showLevels !== false && m.level) ? lvBadge(m) : '') +
         ' [' + esc(m.platform) + ']: ' + esc(m.message) + '</div>'
@@ -337,24 +391,29 @@ function buildPage(mode) {
 
   /* ── Membership / paid styling (issues #28 / #29 / #30) ────────────────── */
 
-  /* Supporter badges (issue #30): Twitch sub star + YouTube member shield,
-     tiered by colour — gray T1, silver T2, gold T3. Rendered next to the
-     username, before the Lv badge. */
+  /* Supporter badges (issue #30, Twitch iconography): inline-SVG Twitch sub
+     star / founder crown / moderator sword / verified check, tier-coloured
+     (gray T1, silver T2, gold T3); YouTube members keep their shield glyph.
+     Rendered LEFT of the username — the slot Twitch chat itself uses. */
   .member-badge, .mod-badge, .verified-badge {
     flex-shrink: 0;
-    font-size: 0.68em;
-    font-weight: 700;
-    line-height: 1.4;
-    border-radius: 4px;
-    padding: 0 4px;
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+    width: 1.05em;
+    height: 1.05em;
+    margin-right: 3px;
     margin-top: 1px;
-    text-shadow: 0 1px 3px rgba(0,0,0,0.9);
   }
-  .member-badge            { color: #b9bbbe; background: rgba(185,187,190,0.12); border: 1px solid rgba(185,187,190,0.35); }
-  .member-badge.tier-2     { color: #c0c0c0; background: rgba(192,192,192,0.14); border-color: rgba(192,192,192,0.45); }
-  .member-badge.tier-3     { color: #ffd166; background: rgba(255,209,102,0.14); border-color: rgba(255,209,102,0.5); }
-  .mod-badge               { color: #00ff7f; background: rgba(0,255,127,0.10); border: 1px solid rgba(0,255,127,0.35); }
-  .verified-badge          { color: #7ec8ff; background: rgba(126,200,255,0.10); border: 1px solid rgba(126,200,255,0.35); }
+  .member-badge svg, .mod-badge svg, .verified-badge svg {
+    width: 1.05em; height: 1.05em; display: block;
+    filter: drop-shadow(0 1px 2px rgba(0,0,0,0.9));
+  }
+  .member-badge            { color: #b9bbbe; }
+  .member-badge.tier-2     { color: #c0c0c0; }
+  .member-badge.tier-3     { color: #ffd166; }
+  .mod-badge               { color: #00ff7f; }
+  .verified-badge          { color: #7ec8ff; }
 
   /* Paid messages (issue #29): supers get a moving rainbow gradient on the
      username — "money in chat" should be impossible to miss. */
@@ -451,6 +510,39 @@ function buildPage(mode) {
       row.style.animation = 'none';
     }, { once: true });
 
+    // Supporter badges (issue #30, Twitch iconography) — inline SVGs in
+    // Twitch's badge style, tier-coloured via the CSS class (currentColor):
+    // sub star (Twitch) / founder crown / broadcaster camera / moderator
+    // sword / verified check; YouTube members keep their shield glyph.
+    // Rendered LEFT of the username, the slot Twitch chat itself uses.
+    var SUB_STAR       = '<path d="M8 0l1.2 2.6L11.5 1.3 11 4.3l3-.6-1.4 2.4 3 1.4-2.7 1.4 1.6 2.3-3-.4.2 3-2.4-1.6L8 15l-1.3-2.8-2.4 1.6.2-3-3 .4 1.6-2.3L.4 7.5l3-1.4L2 3.7l3 .6L4.5 1.3 6.8 2.6z"/>';
+    var FOUNDER_CROWN  = '<path d="M1.5 4l2.8 2L8 1.5 11.7 6l2.8-2-1 7.2a1.5 1.5 0 0 1-1.5 1.3H4a1.5 1.5 0 0 1-1.5-1.3zM4 13.6h8v1a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>';
+    var BROADCAST_CAM  = '<path d="M10.5 5.5l3.2-1.8a.8.8 0 0 1 1.3.7v7.2a.8.8 0 0 1-1.3.7l-3.2-1.8V12a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1zM3 5v6h5.5V5z"/>';
+    var MOD_SWORD      = '<path d="M13.7 1.5l.8.8-6.2 6.2.9.9-1.5 1.5-.9-.9-2 2a1 1 0 0 1-1.4 0l-.5-.5-1.4 3 3-1.4-.5-.5a1 1 0 0 1 0-1.4l2-2-.9-.9L6.6 6l.9.9zM4.5 12.9l-.7.7a1.6 1.6 0 0 1-2.3-2.3l.7-.7z"/>';
+    var VERIFIED_CHECK = '<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zm3.3 5.3a1 1 0 0 0-1.4 0L6.8 8.4 5.4 7a1 1 0 1 0-1.4 1.4l2.1 2.1a1 1 0 0 0 1.4 0l4.5-4.5a1 1 0 0 0 0-1.4z" fill-rule="evenodd"/>';
+    var YT_SHIELD      = '<path d="M8 0l6 2.2v4.2c0 3.9-2.6 7.4-6 9.6-3.4-2.2-6-5.7-6-9.6V2.2zM8 2.4L3.8 3.9v2.6c0 2.8 1.7 5.4 4.2 7.1 2.5-1.7 4.2-4.3 4.2-7.1V3.9z" fill-rule="evenodd"/>';
+    function badgeEl(cls, title, path) {
+      var el = document.createElement('span');
+      el.className = cls;
+      el.title = title;
+      el.innerHTML = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">' + path + '</svg>';
+      return el;
+    }
+    // The creator gets the broadcaster camera (tier-3 gold) INSTEAD of the
+    // sub star — and the mod sword is suppressed for them (Twitch itself
+    // never shows a broadcaster a mod badge; the camera already says it).
+    if (msg.isBroadcaster) {
+      row.appendChild(badgeEl('member-badge tier-3', 'Broadcaster — Tier 3', BROADCAST_CAM));
+    } else if (msg.memberTier) {
+      row.appendChild(badgeEl(
+        'member-badge' + (msg.memberTier >= 2 ? ' tier-' + msg.memberTier : ''),
+        (msg.isFounder ? 'Founder' : (msg.platform === 'youtube' ? 'Channel member' : 'Subscriber')) + ' — Tier ' + msg.memberTier,
+        msg.isFounder ? FOUNDER_CROWN : (msg.platform === 'youtube' ? YT_SHIELD : SUB_STAR)
+      ));
+    }
+    if (msg.isMod && !msg.isBroadcaster) row.appendChild(badgeEl('mod-badge', 'Moderator', MOD_SWORD));
+    if (msg.isVerified)  row.appendChild(badgeEl('verified-badge', 'Verified', VERIFIED_CHECK));
+
     var nameEl = document.createElement('span');
     nameEl.className = 'username';
     // Paid messages (issue #29) and "!color rainbow" T3 supporters (#27):
@@ -464,35 +556,8 @@ function buildPage(mode) {
     }
     nameEl.textContent = msg.username;
 
-    // Supporter badges (issue #30) — platform-flavoured icon + tier colour:
-    // Twitch sub star (★) or YouTube member shield (⛨), moderator sword (⚑)
-    // and verified check (✔) when the platform reports them. Sits between
-    // the username and the Lv badge.
-    var badgesAfterName = [];
-    if (msg.memberTier) {
-      var memberEl = document.createElement('span');
-      memberEl.className = 'member-badge' + (msg.memberTier >= 2 ? ' tier-' + msg.memberTier : '');
-      memberEl.textContent = (msg.platform === 'youtube' ? '⛨' : '★') + (msg.memberTier >= 2 ? msg.memberTier : '');
-      memberEl.title = (msg.platform === 'youtube' ? 'Channel member' : 'Subscriber') + ' — Tier ' + msg.memberTier;
-      badgesAfterName.push(memberEl);
-    }
-    if (msg.isMod) {
-      var modEl = document.createElement('span');
-      modEl.className = 'mod-badge';
-      modEl.textContent = '⚑';
-      modEl.title = 'Moderator';
-      badgesAfterName.push(modEl);
-    }
-    if (msg.isVerified) {
-      var verEl = document.createElement('span');
-      verEl.className = 'verified-badge';
-      verEl.textContent = '✔';
-      verEl.title = 'Verified';
-      badgesAfterName.push(verEl);
-    }
-
     // Tier-2+ member highlight (issue #28): red row tint, no badge — the
-    // supporter badge above already says why.
+    // supporter badge on the left already says why.
     if (msg.memberTier >= 2) row.classList.add('member-t2');
 
     // Level badge (leveling plugin stamps msg.level + msg.levelColor) — sits
@@ -540,7 +605,6 @@ function buildPage(mode) {
     }
 
     row.appendChild(nameEl);
-    for (var b = 0; b < badgesAfterName.length; b++) row.appendChild(badgesAfterName[b]);
     row.appendChild(sep);
     row.appendChild(textEl);
     feed.appendChild(row);
@@ -694,19 +758,20 @@ function init(context) {
 
     const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId } = msg;
     // Member tier + badges (issues #28/#30) and paid messages (issue #29).
-    // member-tiers stamps memberTier / memberIsMod / memberIsVerified;
-    // youtube.js stamps paid=true on superchat / supersticker pushes.
-    const { memberTier, memberIsMod, memberIsVerified, paid } = msg;
+    // member-tiers stamps memberTier / memberIsMod / memberIsVerified /
+    // memberIsFounder / memberIsBroadcaster; youtube.js stamps paid=true on
+    // superchat pushes.
+    const { memberTier, memberIsMod, memberIsVerified, memberIsFounder, memberIsBroadcaster, paid } = msg;
     if (!message || !username) return;
     if (bannedUsers.isBanned(username)) return;
 
     if (platform === 'youtube') {
-      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor, sourceId, memberTier, memberIsMod, memberIsVerified, paid);
+      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor, sourceId, memberTier, memberIsMod, memberIsVerified, paid, memberIsFounder, memberIsBroadcaster);
       return;
     }
 
     if (platform === 'twitch') {
-      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor, sourceId, memberTier, memberIsMod, memberIsVerified, paid);
+      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor, sourceId, memberTier, memberIsMod, memberIsVerified, paid, memberIsFounder, memberIsBroadcaster);
     }
   });
 }

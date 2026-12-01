@@ -142,6 +142,13 @@ function _buildMachine() {
     sectionId: 'gacha',
     lootTable: LOOT_TABLE,
     clock: require('../../fsm').REAL_CLOCK,
+    // GACHA_FAST_TIMINGS=1 compresses the choreography ~10x for the
+    // plugin-integration tests (they drive the REAL clock end-to-end;
+    // legacy 8s/14s waits made them slow and flaky on timer slippage).
+    // Unset (production) keeps the exact legacy cadence.
+    timings: process.env.GACHA_FAST_TIMINGS === '1'
+      ? { revealMs: 800, idleMs: 1400, betweenMs: 150 }
+      : undefined,
 
     // ── VARIANT ANIMATION POLICY (this is what keeps gacha ≠ budgetgacha) ──
     // Per-rarity video; duds pick dud1/dud2 at random.

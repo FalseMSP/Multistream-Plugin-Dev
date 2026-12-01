@@ -346,14 +346,16 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
         // sourceId lets a later self-delete (issue #24) match this exact message.
         // Badges (issue #26/#30): masterchat parses authorBadges for us —
         // membership.status carries the member tier, isModerator the mod
-        // sword. Flattened into scalar fields so they survive the queue's
-        // JSON round-trip to the dashboard/overlay.
+        // sword, isOwner marks the channel creator (member-tiers reads it as
+        // tier 3 + the broadcaster icon). Flattened into scalar fields so
+        // they survive the queue's JSON round-trip to the dashboard/overlay.
         queue.pushMessage({
           platform: 'youtube', videoId, username: displayName, channelId, message, sourceId: id,
           ytEmotes: ytEmotes.length ? ytEmotes : undefined,
           ytMembershipStatus: action.membership?.status ?? null,
           ytIsModerator:      !!action.isModerator,
           ytIsVerified:       !!action.isVerified,
+          ytIsOwner:          !!action.isOwner,
         });
       }
     } else {

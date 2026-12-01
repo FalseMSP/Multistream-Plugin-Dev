@@ -297,18 +297,28 @@ function buildDashboardPage() {
     border-left: 2px solid transparent;
     border-image: linear-gradient(90deg, #ff5f6d, #ffc371, #7ee8a2, #7ec8ff, #b084ff) 1;
   }
-  /* Supporter badges (issue #30) — Twitch sub star / YouTube member shield,
-     tier-coloured; moderator + verified icons alongside. */
+  /* Supporter badges (issue #30, Twitch iconography): Twitch-style inline-SVG
+     sub star (tier-coloured), moderator sword and verified check. Rendered
+     LEFT of the username, before the platform dot's sibling order — the
+     same position Twitch chat itself uses. YouTube members keep the
+     platform's own shield glyph. Founder gets Twitch's crown (founders
+     read as T3). */
   .chat-member-badge, .chat-mod-badge, .chat-verified-badge {
-    font-size: 9px; font-family: var(--mono); font-weight: 700;
-    border-radius: 3px; padding: 1px 4px;
-    flex-shrink: 0; align-self: center; white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    align-self: center;
+    line-height: 1;
+    width: 15px; height: 15px;
   }
-  .chat-member-badge { color: #b9bbbe; background: rgba(185,187,190,0.12); border: 1px solid rgba(185,187,190,0.35); }
-  .chat-member-badge.tier-2 { color: #c0c0c0; background: rgba(192,192,192,0.14); border-color: rgba(192,192,192,0.45); }
-  .chat-member-badge.tier-3 { color: #ffd166; background: rgba(255,209,102,0.14); border-color: rgba(255,209,102,0.5); }
-  .chat-mod-badge { color: #00ff7f; background: rgba(0,255,127,0.10); border: 1px solid rgba(0,255,127,0.35); }
-  .chat-verified-badge { color: #7ec8ff; background: rgba(126,200,255,0.10); border: 1px solid rgba(126,200,255,0.35); }
+  .chat-member-badge svg, .chat-mod-badge svg, .chat-verified-badge svg {
+    width: 14px; height: 14px; display: block;
+  }
+  .chat-member-badge { color: #b9bbbe; }
+  .chat-member-badge.tier-2 { color: #c0c0c0; }
+  .chat-member-badge.tier-3 { color: #ffd166; }
+  .chat-mod-badge { color: #00ff7f; }
+  .chat-verified-badge { color: #7ec8ff; }
   /* Chat level badge — base shape + legacy gold fallback; the tier colour
      (leveling stamps msg.levelColor) overrides these inline per message */
   .chat-level-badge {
@@ -1546,6 +1556,68 @@ function buildDashboardPage() {
     row.dataset.username = String(msg.username ?? '').toLowerCase();
     if (msg.sourceId != null) row.dataset.sourceId = String(msg.sourceId);
 
+    // ── Supporter / mod / verified badges (issue #30, Twitch iconography) ──
+    // Rendered LEFT of the username (same slot Twitch chat uses), before
+    // the platform dot. Inline SVGs in Twitch's badge style:
+    //   sub star (tier-coloured) · founder crown · broadcaster camera ·
+    //   moderator sword · check.
+    // YouTube members keep their own shield glyph. Colour comes from the
+    // CSS class (currentColor), so the SVGs stay a single copy each.
+    const badgeSvg = (label, paths) => {
+      const el = document.createElement('span');
+      el.className = label;
+      el.innerHTML =
+        '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">' + paths + '</svg>';
+      return el;
+    };
+    // Twitch sub star — an 8-point starburst (their subscriber badge shape).
+    const SUB_STAR =
+      '<path d="M8 0l1.2 2.6L11.5 1.3 11 4.3l3-.6-1.4 2.4 3 1.4-2.7 1.4 1.6 2.3-3-.4.2 3-2.4-1.6L8 15l-1.3-2.8-2.4 1.6.2-3-3 .4 1.6-2.3L.4 7.5l3-1.4L2 3.7l3 .6L4.5 1.3 6.8 2.6z"/>';
+    // Founder crown (Twitch's founder badge is a crown over the star slot).
+    const FOUNDER_CROWN =
+      '<path d="M1.5 4l2.8 2L8 1.5 11.7 6l2.8-2-1 7.2a1.5 1.5 0 0 1-1.5 1.3H4a1.5 1.5 0 0 1-1.5-1.3zM4 13.6h8v1a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>';
+    // Broadcaster camera (gold, tier-3) — Twitch's broadcaster badge.
+    const BROADCAST_CAM =
+      '<path d="M10.5 5.5l3.2-1.8a.8.8 0 0 1 1.3.7v7.2a.8.8 0 0 1-1.3.7l-3.2-1.8V12a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1zM3 5v6h5.5V5z"/>';
+    // Moderator sword (green), Twitch mod-badge silhouette.
+    const MOD_SWORD =
+      '<path d="M13.7 1.5l.8.8-6.2 6.2.9.9-1.5 1.5-.9-.9-2 2a1 1 0 0 1-1.4 0l-.5-.5-1.4 3 3-1.4-.5-.5a1 1 0 0 1 0-1.4l2-2-.9-.9L6.6 6l.9.9zM4.5 12.9l-.7.7a1.6 1.6 0 0 1-2.3-2.3l.7-.7z"/>';
+    // Verified check (blue circle + tick), Twitch's verified badge.
+    const VERIFIED_CHECK =
+      '<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zm3.3 5.3a1 1 0 0 0-1.4 0L6.8 8.4 5.4 7a1 1 0 1 0-1.4 1.4l2.1 2.1a1 1 0 0 0 1.4 0l4.5-4.5a1 1 0 0 0 0-1.4z" fill-rule="evenodd"/>';
+    // YouTube member shield.
+    const YT_SHIELD =
+      '<path d="M8 0l6 2.2v4.2c0 3.9-2.6 7.4-6 9.6-3.4-2.2-6-5.7-6-9.6V2.2zM8 2.4L3.8 3.9v2.6c0 2.8 1.7 5.4 4.2 7.1 2.5-1.7 4.2-4.3 4.2-7.1V3.9z" fill-rule="evenodd"/>';
+
+    // The creator gets the broadcaster camera (tier-3 gold) INSTEAD of the
+    // sub star — and the mod sword is suppressed for them (Twitch itself
+    // never shows a broadcaster a mod badge; the camera already says it).
+    if (msg.memberIsBroadcaster) {
+      const bcBadge = badgeSvg('chat-member-badge tier-3', BROADCAST_CAM);
+      bcBadge.title = 'Broadcaster — Tier 3';
+      row.appendChild(bcBadge);
+    } else if (msg.memberTier) {
+      const memberBadge = badgeSvg(
+        'chat-member-badge' + (msg.memberTier >= 2 ? ' tier-' + msg.memberTier : ''),
+        msg.memberIsFounder ? FOUNDER_CROWN
+          : (msg.platform === 'youtube' ? YT_SHIELD : SUB_STAR)
+      );
+      memberBadge.title = (msg.memberIsFounder ? 'Founder'
+        : (msg.platform === 'youtube' ? 'Channel member' : 'Subscriber'))
+        + ' — Tier ' + msg.memberTier;
+      row.appendChild(memberBadge);
+    }
+    if (msg.memberIsMod && !msg.memberIsBroadcaster) {
+      const modBadge = badgeSvg('chat-mod-badge', MOD_SWORD);
+      modBadge.title = 'Moderator';
+      row.appendChild(modBadge);
+    }
+    if (msg.memberIsVerified) {
+      const verBadge = badgeSvg('chat-verified-badge', VERIFIED_CHECK);
+      verBadge.title = 'Verified';
+      row.appendChild(verBadge);
+    }
+
     const dot = document.createElement('span');
     dot.className = 'chat-platform-dot ' + msg.platform;
     row.appendChild(dot);
@@ -1569,35 +1641,10 @@ function buildDashboardPage() {
     row.appendChild(nameBtn);
 
     // Tier-2+ member highlight (issue #28): red row tint, no text badge —
-    // the supporter icon (just below) already conveys membership.
+    // the supporter icon (left of the name) already conveys membership.
     if (msg.memberTier >= 2) row.classList.add('chat-msg--member-t2');
     // Paid row edge (issue #29).
     if (msg.paid) row.classList.add('chat-msg--paid');
-
-    // Supporter badges (issue #30): Twitch sub star (★) / YouTube member
-    // shield (⛨), tier-coloured for T2/T3; moderator (⚑) and verified (✔)
-    // icons when the platform reports them. Sits between username and Lv.
-    if (msg.memberTier) {
-      const memberBadge = document.createElement('span');
-      memberBadge.className = 'chat-member-badge' + (msg.memberTier >= 2 ? ' tier-' + msg.memberTier : '');
-      memberBadge.textContent = (msg.platform === 'youtube' ? '⛨' : '★') + (msg.memberTier >= 2 ? msg.memberTier : '');
-      memberBadge.title = (msg.platform === 'youtube' ? 'Channel member' : 'Subscriber') + ' — Tier ' + msg.memberTier;
-      row.appendChild(memberBadge);
-    }
-    if (msg.memberIsMod) {
-      const modBadge = document.createElement('span');
-      modBadge.className = 'chat-mod-badge';
-      modBadge.textContent = '⚑';
-      modBadge.title = 'Moderator';
-      row.appendChild(modBadge);
-    }
-    if (msg.memberIsVerified) {
-      const verBadge = document.createElement('span');
-      verBadge.className = 'chat-verified-badge';
-      verBadge.textContent = '✔';
-      verBadge.title = 'Verified';
-      row.appendChild(verBadge);
-    }
 
     // Level badge (leveling plugin stamps msg.level + msg.levelColor) — sits
     // between the username and the message separator. The colour climbs the

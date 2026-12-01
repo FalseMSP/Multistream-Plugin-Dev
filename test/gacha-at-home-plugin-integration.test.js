@@ -13,6 +13,12 @@
 
 const assert = require('assert');
 
+// Compressed choreography for the REAL-clock tests below: the plugin reads
+// GACHA_FAST_TIMINGS (reveal 800ms / idle 1400ms / between 150ms), so the
+// end-to-end waits shrink ~10x and stop flaking on timer slippage under
+// load. Must be set BEFORE the plugin loads.
+process.env.GACHA_FAST_TIMINGS = '1';
+
 require('../src/overlay-server');
 const overlayServer = require('../src/overlay-server');
 const realUpdateSection = overlayServer.updateSection;
@@ -41,23 +47,32 @@ test('wired budget plugin: fixed video, budgetgacha section, legacy choreography
   const budget = require(pluginPath);
 
   const redeemLog = [];
-  budget.init({ queue: { onRedeem: () => {}, onDonation: () => {}, pushRedeem: r => redeemLog.push(r) } });
-  budget.onChatReady({ twitch: async () => {}, youtube: async () => {} });
-
-  budget.triggerPull({ user: 'dave', isPremium: false });
+  // Pin the loot roll to a non-dud outcome — duds dispatch no synthetic
+  // redeem, which would flake the redeem assertion below. The pin wraps
+  // init() too: the machine captures its rng (cfg.rng ?? Math.random) at
+  // BUILD time, so pinning after init leaves it holding the real generator.
+  const realRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    budget.init({ queue: { onRedeem: () => {}, onDonation: () => {}, pushRedeem: r => redeemLog.push(r) } });
+    budget.onChatReady({ twitch: async () => {}, youtube: async () => {} });
+    budget.triggerPull({ user: 'dave', isPremium: false });
+  } finally {
+    Math.random = realRandom;
+  }
 
   assert.strictEqual(frames.length, 1);
   assert.strictEqual(frames[0].state, 'pulling');
   assert.strictEqual(frames[0].user, 'dave');
   assert.strictEqual(frames[0].videoFile, '/gachavids/gacha-at-home.mp4', 'fixed budget video');
 
-  await sleep(8500);
+  await sleep(1600);
   assert.strictEqual(frames[1].state, 'result');
   assert.strictEqual(frames[1].result.user, 'dave');
   assert.ok(redeemLog.length >= 1, 'synthetic redeem dispatched at reveal');
   assert.strictEqual(redeemLog[0]._fromGacha, true);
 
-  await sleep(6000);
+  await sleep(1200);
   assert.strictEqual(frames[2].state, 'idle');
 
   overlayServer.updateSection = realUpdateSection;
@@ -77,7 +92,7 @@ test('budget plugin: triggerGridPull NEVER emits a grid frame (separation)', asy
   budget.triggerPull({ user: 'erin', isPremium: false });
   const started = Date.now();
   budget.triggerPull({ user: 'frank', isPremium: false }); // queued behind erin
-  await sleep(8500 + 6000 + 2000 + 8500); // erin full + breath + frank reveal
+  await sleep(800 + 600 + 200 + 800 + 600); // erin full + breath + frank reveal (fast timings)
   const states = frames.map(f => f.state);
   assert.ok(!states.includes('grid'), 'no grid frame ever on budgetgacha: ' + states.join(','));
   assert.strictEqual(states[0], 'pulling');
