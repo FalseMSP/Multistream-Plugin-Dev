@@ -262,6 +262,53 @@ function buildDashboardPage() {
     border-radius: 3px; padding: 1px 5px;
     flex-shrink: 0; align-self: center; white-space: nowrap;
   }
+  /* ── Membership / paid styling (issues #28 / #29 / #30) ────────────────── */
+
+  /* Tier-2+ sub / channel member highlight (issue #28): red tint, same
+     visual language as first-this-stream — deliberately WITHOUT a text
+     badge (the supporter icon already conveys it). */
+  .chat-msg--member-t2 {
+    background: rgba(255, 70, 70, 0.08);
+    border-radius: 4px;
+    padding: 4px 6px;
+    border-left: 2px solid rgba(255, 70, 70, 0.55);
+    margin: 1px 0;
+  }
+  .chat-msg--member-t2 .chat-sep { color: #ff5555; }
+
+  /* Paid messages (issue #29): super chat / super sticker / super thanks —
+     animated rainbow gradient on the username, matching the OBS overlay. */
+  .chat-username.paid-rainbow,
+  .chat-msg--paid .chat-username.paid-rainbow {
+    background: linear-gradient(90deg, #ff5f6d, #ffc371, #7ee8a2, #7ec8ff, #b084ff, #ff5f6d);
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: paid-rainbow-slide 3s linear infinite;
+  }
+  @keyframes paid-rainbow-slide {
+    from { background-position: 0% 0%; }
+    to   { background-position: 300% 0%; }
+  }
+  /* Subtle rainbow edge on the whole row too, so supers stand out even when
+     the username is scrolled out of view. */
+  .chat-msg--paid {
+    border-left: 2px solid transparent;
+    border-image: linear-gradient(90deg, #ff5f6d, #ffc371, #7ee8a2, #7ec8ff, #b084ff) 1;
+  }
+  /* Supporter badges (issue #30) — Twitch sub star / YouTube member shield,
+     tier-coloured; moderator + verified icons alongside. */
+  .chat-member-badge, .chat-mod-badge, .chat-verified-badge {
+    font-size: 9px; font-family: var(--mono); font-weight: 700;
+    border-radius: 3px; padding: 1px 4px;
+    flex-shrink: 0; align-self: center; white-space: nowrap;
+  }
+  .chat-member-badge { color: #b9bbbe; background: rgba(185,187,190,0.12); border: 1px solid rgba(185,187,190,0.35); }
+  .chat-member-badge.tier-2 { color: #c0c0c0; background: rgba(192,192,192,0.14); border-color: rgba(192,192,192,0.45); }
+  .chat-member-badge.tier-3 { color: #ffd166; background: rgba(255,209,102,0.14); border-color: rgba(255,209,102,0.5); }
+  .chat-mod-badge { color: #00ff7f; background: rgba(0,255,127,0.10); border: 1px solid rgba(0,255,127,0.35); }
+  .chat-verified-badge { color: #7ec8ff; background: rgba(126,200,255,0.10); border: 1px solid rgba(126,200,255,0.35); }
   /* Chat level badge — base shape + legacy gold fallback; the tier colour
      (leveling stamps msg.levelColor) overrides these inline per message */
   .chat-level-badge {
@@ -1506,14 +1553,51 @@ function buildDashboardPage() {
     const nameBtn = document.createElement('button');
     nameBtn.className = 'chat-username';
     nameBtn.textContent = msg.username;
-    const nameColor = msg.firstTimer
+    // Paid messages (issue #29): animated rainbow gradient username — takes
+    // precedence over any colour, supers are impossible to miss.
+    // "!color rainbow" (issue #27): T3 supporters may CHOOSE rainbow as
+    // their permanent colour — same animated gradient, any message.
+    const rainbow = msg.paid || msg.color === 'rainbow';
+    if (rainbow) nameBtn.classList.add('paid-rainbow');
+    const nameColor = rainbow ? null : (msg.firstTimer
       ? '#b084ff'
       : (msg.firstThisStream
         ? '#ffab5e'
-        : (msg.color || PLATFORM_COLORS[msg.platform] || '#ffffff'));
-    nameBtn.style.color = nameColor;
+        : (msg.color || PLATFORM_COLORS[msg.platform] || '#ffffff')));
+    if (nameColor) nameBtn.style.color = nameColor;
     nameBtn.addEventListener('click', () => openModModal(msg.username, msg.platform));
     row.appendChild(nameBtn);
+
+    // Tier-2+ member highlight (issue #28): red row tint, no text badge —
+    // the supporter icon (just below) already conveys membership.
+    if (msg.memberTier >= 2) row.classList.add('chat-msg--member-t2');
+    // Paid row edge (issue #29).
+    if (msg.paid) row.classList.add('chat-msg--paid');
+
+    // Supporter badges (issue #30): Twitch sub star (★) / YouTube member
+    // shield (⛨), tier-coloured for T2/T3; moderator (⚑) and verified (✔)
+    // icons when the platform reports them. Sits between username and Lv.
+    if (msg.memberTier) {
+      const memberBadge = document.createElement('span');
+      memberBadge.className = 'chat-member-badge' + (msg.memberTier >= 2 ? ' tier-' + msg.memberTier : '');
+      memberBadge.textContent = (msg.platform === 'youtube' ? '⛨' : '★') + (msg.memberTier >= 2 ? msg.memberTier : '');
+      memberBadge.title = (msg.platform === 'youtube' ? 'Channel member' : 'Subscriber') + ' — Tier ' + msg.memberTier;
+      row.appendChild(memberBadge);
+    }
+    if (msg.memberIsMod) {
+      const modBadge = document.createElement('span');
+      modBadge.className = 'chat-mod-badge';
+      modBadge.textContent = '⚑';
+      modBadge.title = 'Moderator';
+      row.appendChild(modBadge);
+    }
+    if (msg.memberIsVerified) {
+      const verBadge = document.createElement('span');
+      verBadge.className = 'chat-verified-badge';
+      verBadge.textContent = '✔';
+      verBadge.title = 'Verified';
+      row.appendChild(verBadge);
+    }
 
     // Level badge (leveling plugin stamps msg.level + msg.levelColor) — sits
     // between the username and the message separator. The colour climbs the

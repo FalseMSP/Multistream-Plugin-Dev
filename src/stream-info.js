@@ -10,6 +10,12 @@
  *   • a per-session viewer time-series (one sample per successful poll)
  *   • an archive of frozen sessions — data FREEZES when the stream ends
  *
+ * Issue #25 — the viewcount now includes YouTube: when the youtube module is
+ * handed to start() (index.js does), every poll ALSO fetches the live video's
+ * `concurrentViewers` (Data API videos.list, 1 quota unit) and the snapshot /
+ * session samples store the COMBINED count (Twitch + YouTube). The per-platform
+ * split stays available via snapshot.twitchViewers / snapshot.ytViewers.
+ *
  * Why polling instead of EventSub:
  *   Twitch's EventSub has stream.online / stream.offline events but NO
  *   viewer-count event — the Helix /streams endpoint is the ONLY source of
@@ -74,6 +80,7 @@ const DATA_FILE     = process.env.STREAM_INFO_DATA_FILE
 // ── State ───────────────────────────────────────────────────────────────────
 
 let _twitch            = null;   // src/twitch module, injected via start()
+let _youtube           = null;   // src/youtube module, injected via start() (issue #25)
 let _broadcasterId     = null;   // resolved once, then reused for every poll
 let _running           = false;
 let _timer             = null;
@@ -83,7 +90,8 @@ let _everEmitted       = false;
 /** Latest snapshot — safe to hand to callers via getSnapshot(). */
 let _snapshot = {
   isLive: false, gameName: null, gameId: null, title: null,
-  viewers: 0, startedAt: null, gameSinceAt: null, fetchedAt: 0,
+  viewers: 0, twitchViewers: 0, ytViewers: 0,
+  startedAt: null, gameSinceAt: null, fetchedAt: 0,
 };
 
 /** Open (live) session, or null while offline. */
@@ -168,8 +176,10 @@ function _freezeCurrent(nowMs) {
 /**
  * Apply a fresh /streams result (null entry = offline) to all state:
  * create/resume/freeze sessions, track game changes, emit events.
+ * `ytViewers` (issue #25) is folded in by pollNow() before this runs — the
+ * stored/combined `viewers` count includes YouTube.
  */
-function _applyStreamState(s, nowMs) {
+function _applyStreamState(s, nowMs, ytViewers = 0) {
   const prevGame = _snapshot?.gameName ?? null;
 
   _snapshot = {
@@ -177,7 +187,9 @@ function _applyStreamState(s, nowMs) {
     gameName:    s?.game_name ?? null,
     gameId:      s?.game_id ?? null,
     title:       s?.title ?? null,
-    viewers:     Number(s?.viewer_count) || 0,
+    twitchViewers: Number(s?.viewer_count) || 0,
+    ytViewers:   ytViewers || 0,
+    viewers:     (Number(s?.viewer_count) || 0) + (ytViewers || 0),
     startedAt:   s?.started_at ? Date.parse(s.started_at) : null,
     gameSinceAt: _snapshot?.gameSinceAt ?? null,
     fetchedAt:   nowMs,
@@ -252,7 +264,23 @@ async function pollNow(nowMs) {
   }
   const data = await _twitch.helixRequest('GET', `/streams?user_id=${_broadcasterId}&first=1`);
   const s = Array.isArray(data?.data) ? (data.data[0] ?? null) : null;
-  _applyStreamState(s, nowMs ?? Date.now());
+
+  // Issue #25: fold the YouTube live viewer count into the combined number.
+  // getLiveViewerCount() (youtube module) returns 0 when offline / not
+  // configured, so a Twitch-only setup keeps the exact old behaviour. A failed
+  // YouTube fetch must never kill the Twitch poll — it logs and moves on with
+  // the last known count.
+  let ytViewers = _snapshot?.ytViewers ?? 0;
+  if (_youtube?.getLiveViewerCount) {
+    try {
+      const v = await _youtube.getLiveViewerCount();
+      if (typeof v === 'number' && v >= 0) ytViewers = v;
+    } catch (err) {
+      log.warn('[stream-info] YouTube viewer fetch failed:', err.message);
+    }
+  }
+
+  _applyStreamState(s, nowMs ?? Date.now(), ytViewers);
 }
 
 async function _tick() {
@@ -400,19 +428,29 @@ function getSessionStats(session) {
 
 /**
  * Start polling. Call once from index.js with the src/twitch module.
+ * The optional src/youtube module (issue #25) adds YouTube live viewers to
+ * the combined viewcount.
  * @param {{ helixRequest: Function, getBroadcasterId: Function }} twitchModule
+ * @param {{ getLiveViewerCount?: Function }} [youtubeModule]
  */
-function start(twitchModule) {
+function start(twitchModule, youtubeModule) {
   if (_running) return;
   if (!twitchModule?.helixRequest || typeof twitchModule?.getBroadcasterId !== 'function') {
     log.warn('[stream-info] start() called without the twitch module — stream state disabled');
     return;
   }
   _twitch  = twitchModule;
+  _youtube = youtubeModule ?? null;
+  if (!_youtube?.getLiveViewerCount) {
+    log.info('[stream-info] No youtube module — viewcount will be Twitch-only (issue #25).');
+  }
   _running = true;
   _load();
   _schedule(250);   // first poll almost immediately
-  log.info(`[stream-info] Polling Twitch /streams every ${POLL_SECONDS}s (active game + live viewers)`);
+  log.info(
+    `[stream-info] Polling Twitch /streams every ${POLL_SECONDS}s (active game + live viewers` +
+    (_youtube?.getLiveViewerCount ? ' + YouTube viewers' : '') + ')'
+  );
 }
 
 function stop() {

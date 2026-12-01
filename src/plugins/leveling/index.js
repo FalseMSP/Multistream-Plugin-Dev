@@ -43,6 +43,14 @@
  *   orange (L75) → red at L100+. The OBS overlay's badge can be hidden —
  *   see "Overlay toggle" below; the dashboard column always shows it.
  *
+ * ── Member boost (issue #26) ─────────────────────────────────────────────────
+ *   Twitch subs and YouTube channel members earn XP faster: the member-tiers
+ *   plugin tracks each viewer's tier (1/2/3) and every XP AWARD here —
+ *   message XP, watch XP, bits XP, super-chat XP — is multiplied by
+ *   {2, 3, 5} for tier {1, 2, 3}. Donation XP is boosted too: a member's
+ *   support counts for more on the same level curve, so members pull ahead
+ *   without breaking the curve for everyone else.
+ *
  * ── Chat commands ────────────────────────────────────────────────────────────
  *   !level       — your current level + XP, and XP needed for the next level
  *   !level top   — top 5 viewers by level/XP
@@ -91,6 +99,16 @@ const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const commandsList = require('../commands-list');
 const queue        = require('../../queue');
 const streamInfo   = require('../../stream-info');
+// Member tier multipliers (issue #26) — lazy require inside functions to
+// avoid a load-order dependency on the plugin loader (member-tiers is a
+// sibling plugin that may load after leveling).
+let memberTiers = null;
+function _tierMultiplier(username) {
+  try {
+    memberTiers ??= require('../member-tiers');
+    return memberTiers.multiplierFor(username) || 1;
+  } catch { return 1; } // member-tiers unavailable — no boost, chat goes on
+}
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -287,7 +305,8 @@ function tickWatchXp(nowMs = Date.now()) {
       _lastSeen.delete(key);
       continue;
     }
-    _awardXp(key, WATCH_XP_PER_MINUTE);
+    // Member boost (issue #26): watch XP × {2,3,5} for tier {1,2,3}.
+    _awardXp(key, WATCH_XP_PER_MINUTE * _tierMultiplier(key));
     awarded++;
   }
   return awarded;
@@ -323,9 +342,11 @@ function _superchatToXp(amount) {
 function _grantDonationXp(platform, type, username, xp) {
   if (xp <= 0 || !username) return 0;
   const key = String(username).toLowerCase();
-  _awardXp(key, xp);
-  log.info(`[leveling] ${type} donation XP: ${username} (${platform}) +${xp} XP → ${_xp.get(key)}`);
-  return xp;
+  // Member boost (issue #26): donation XP × {2,3,5} for tier {1,2,3}.
+  const boosted = xp * _tierMultiplier(key);
+  _awardXp(key, boosted);
+  log.info(`[leveling] ${type} donation XP: ${username} (${platform}) +${boosted} XP → ${_xp.get(key)}`);
+  return boosted;
 }
 
 // ─── Chat formatting helpers ─────────────────────────────────────────────────
@@ -442,11 +463,12 @@ async function processMessage(msg) {
   }
 
   // ── Passive XP (cooldown-gated) ───────────────────────────────────────────
+  // Member boost (issue #26): message XP × {2,3,5} for tier {1,2,3}.
   const now         = Date.now();
   const lastAward   = _xpCooldowns.get(username) ?? 0;
   if (now - lastAward >= XP_COOLDOWN_MS) {
     _xpCooldowns.set(username, now);
-    _awardXp(username, XP_PER_MESSAGE);
+    _awardXp(username, XP_PER_MESSAGE * _tierMultiplier(username));
   }
 
   return { message: { ...msg, level, levelColor: levelBadgeColor(level) } };

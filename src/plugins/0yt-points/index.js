@@ -864,22 +864,31 @@ async function processMessage(msg) {
   const now      = Date.now();
 
   // ── Passive earn (1 pt per message, cooldown-gated) ──────────────────────
+  // Member boost (issue #26): YouTube channel members earn ×{2,3,5} for
+  // membership tier {1,2,3}. Tier comes from the member-tiers plugin (shared
+  // with leveling); lazy require keeps the load order flexible.
+  const tierMult = (() => {
+    try { return require('../member-tiers').multiplierFor(username) || 1; }
+    catch { return 1; }
+  })();
+
   const lastPassive = _passiveCooldowns.get(username) ?? 0;
   if (now - lastPassive >= PASSIVE_COOLDOWN_MS) {
     _passiveCooldowns.set(username, now);
-    _applyDelta(username, 1, 'passive');
+    _applyDelta(username, 1 * tierMult, 'passive');
   }
 
   // ── Watch-time bonus (10 pts per 5 min since last message, max 60) ────────
   // Mimics Twitch channel-point accrual: the longer a viewer was away, the
   // more points their next message earns (silently, no chat announcement).
+  // Members earn the bonus ×{2,3,5} too (issue #26).
   const prevMessageTime = _lastMessageTime.get(username);
   _lastMessageTime.set(username, now);
   if (prevMessageTime != null) {
     const elapsedMs = now - prevMessageTime;
     const ticks     = Math.floor(elapsedMs / CHECKIN_WINDOW_MS);
     if (ticks >= 1) {
-      const bonus = Math.min(ticks * CHECKIN_PTS_PER_TICK, CHECKIN_MAX_PTS);
+      const bonus = Math.min(ticks * CHECKIN_PTS_PER_TICK, CHECKIN_MAX_PTS) * tierMult;
       _applyDelta(username, bonus, 'watchtime-bonus');
     }
   }

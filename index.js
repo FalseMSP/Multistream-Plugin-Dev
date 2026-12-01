@@ -78,7 +78,10 @@ async function main() {
   //       'offline' / 'game-change' events from the very beginning of the
   //       process lifetime. Uses the app token only — works regardless of
   //       whether IRC chat or EventSub came up.
-  streamInfo.start(twitchModule);
+  //       The youtube module is handed over too (issue #25): every poll then
+  //       also fetches the YouTube live video's concurrent viewers and stores
+  //       the COMBINED count in snapshot.viewers.
+  streamInfo.start(twitchModule, ytModule);
 
   // 2c. Mount dashboard routes on the overlay server, then start the HTTP
   //     server. OBS Browser Source URL: http://127.0.0.1:2999/overlay
@@ -111,6 +114,33 @@ async function main() {
     // chat messages with a monotonic id cursor. We push BEFORE routing
     // to Discord/dashboard so the API never lags behind the embeds.
     try { pushExternalChatMessage(msg); } catch (e) { log.error('[external-api] pushExternalChatMessage:', e.message); }
+
+    // YouTube paid events (issue #29): super chat / super sticker. They flow
+    // through the pipeline already (leveling grants XP, member-tiers stamps
+    // paid:true) — here we make sure they RENDER in the chat column with a
+    // readable line even when there's no text (stickers), and keep the
+    // amount visible: "US$5.00 — <message>".
+    if (msg.type === 'superchat' || msg.type === 'supersticker') {
+      const name    = msg.username ?? 'Someone';
+      const fmt     = require('./src/queue').formatYtAmount;
+      const amount  = fmt(msg.amount, msg.currency) ?? (msg.amount != null ? String(msg.amount) : '');
+      const sticker = msg.type === 'supersticker' ? '🧧 Super Sticker' : '💰 Super Chat';
+      const line    = msg.message
+        ? `${sticker} ${amount} — ${msg.message}`
+        : `${sticker} ${amount}`;
+      discord.sendChat({ platform: msg.platform, username: name, message: line });
+      dashboard.pushChatMessage({
+        platform: msg.platform,
+        username: name,
+        message:  line,
+        // paid:true drives the rainbow username + row edge (#29).
+        paid:     true,
+        amount:   msg.amount ?? null,
+        currency: msg.currency ?? null,
+        sourceId: msg.sourceId ?? null,
+      });
+      return;
+    }
 
     // Subscribe/membership events have no chat text — build a simple announcement.
     if (msg.type === 'subscribe') {
