@@ -37,6 +37,9 @@ src/plugins/gd-queue/queue-state.json
 # leveling persisted XP (runtime state)
 src/plugins/leveling/levels.json
 
+# member-tiers persisted subscriber/member tiers (runtime state)
+src/plugins/member-tiers/member-tiers.json
+
 # user-colors persisted assignments (runtime state)
 src/plugins/user-colors/colors.json
 

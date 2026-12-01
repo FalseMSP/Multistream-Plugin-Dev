@@ -72,6 +72,11 @@ const PALETTE = [
   { name: 'sea-green',     title: 'Sea Green',     hex: '#2E8B57' },
   { name: 'spring-green',  title: 'Spring Green',  hex: '#00FF7F' },
   { name: 'yellow-green',  title: 'Yellow Green',  hex: '#ADFF2F' },
+  // Issue #27 — animated rainbow, exclusive to actively-subscribed T3 Twitch
+  // subs / T3 YouTube channel members. Sentinel value: render surfaces check
+  // for the exact string 'rainbow' and swap in a moving CSS gradient instead
+  // of a solid colour. Gated in _handleColorCommand via member-tiers.
+  { name: 'rainbow',       title: 'Rainbow (T3 supporters only)', hex: 'rainbow' },
 ];
 
 /** Palette name → palette entry, for O(1) lookup. */
@@ -234,6 +239,19 @@ function _handleColorCommand(send, arg, username) {
   if (!match) {
     _sendLine(send, `❌ Unknown color "${_safeSlice(arg.trim(), 30)}" — !color to see the list`);
     return;
+  }
+
+  // Rainbow is T3-only (issue #27): an actively-subscribed Twitch Tier 3 sub
+  // or T3 YouTube channel member. Everyone else gets a friendly denial that
+  // still tells them it exists.
+  if (match.hex === 'rainbow') {
+    let tier = 0;
+    try { tier = require('../member-tiers').getTier(username) || 0; } catch { /* unavailable */ }
+    if (tier < 3) {
+      log.info(`[user-colors] ${username} asked for rainbow but is tier ${tier} — denied`);
+      _sendLine(send, '🌈 Rainbow is exclusive to Tier 3 supporters — keep supporting to unlock it!');
+      return;
+    }
   }
 
   _colors.set(username, { color: match.hex, source: 'chosen' });

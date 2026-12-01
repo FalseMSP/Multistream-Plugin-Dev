@@ -319,7 +319,14 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
           );
 
           for (let i = 0; i < giftCount; i++) {
-            queue.pushMessage({ platform: 'youtube', type: 'subscribe', username: displayName ?? null });
+            // memberTier (issue #26): milestone/membership actions expose
+            // `level` — the level NAME on multi-level channels ("Tier 2").
+            // Parsed to a numeric tier by member-tiers; single-level channels
+            // have no level → undefined → tier 1.
+            queue.pushMessage({
+              platform: 'youtube', type: 'subscribe', username: displayName ?? null,
+              memberTier: action.level ?? undefined,
+            });
           }
           continue;
         }
@@ -337,7 +344,17 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
         if (!id || _isDuplicate(session, id) || !message) continue;
         const ytEmotes = _extractYtEmotes(action.message);
         // sourceId lets a later self-delete (issue #24) match this exact message.
-        queue.pushMessage({ platform: 'youtube', videoId, username: displayName, channelId, message, sourceId: id, ytEmotes: ytEmotes.length ? ytEmotes : undefined });
+        // Badges (issue #26/#30): masterchat parses authorBadges for us —
+        // membership.status carries the member tier, isModerator the mod
+        // sword. Flattened into scalar fields so they survive the queue's
+        // JSON round-trip to the dashboard/overlay.
+        queue.pushMessage({
+          platform: 'youtube', videoId, username: displayName, channelId, message, sourceId: id,
+          ytEmotes: ytEmotes.length ? ytEmotes : undefined,
+          ytMembershipStatus: action.membership?.status ?? null,
+          ytIsModerator:      !!action.isModerator,
+          ytIsVerified:       !!action.isVerified,
+        });
       }
     } else {
       for (const action of result?.actions ?? []) {
@@ -1090,6 +1107,57 @@ function _startSubscriberPoller(queue) {
   }, _SUB_POLL_MS);
 }
 
+// ── Live viewer count (issue #25) ──────────────────────────────────────────
+// stream-info polls this alongside the Twitch /streams poll so the dashboard
+// viewcount includes YouTube. Cached per videoId so multiple callers within
+// the cache window share one quota unit.
+
+const STREAM_INFO_CACHE_MS = 20_000;
+let   _liveViewersCache    = { videoId: null, count: 0, at: 0 };
+
+/** The currently-active live videoId (first active masterchat session). */
+function _activeVideoId() {
+  for (const [id, session] of _activeSessions) {
+    if (session && !session.stopSignal?.stopped) return id;
+  }
+  return YT_VIDEO_ID || null;
+}
+
+/**
+ * Concurrent viewers of the active live video via Data API videos.list
+ * (part=liveStreamingDetails, 1 quota unit). Returns 0 when offline, not
+ * configured, or on any failure — a Twitch-only viewcount must never break.
+ */
+async function _fetchLiveViewerCount() {
+  if (!YT_API_KEY) return 0;
+  const videoId = _activeVideoId();
+  if (!videoId) return 0;
+
+  if (_liveViewersCache.videoId === videoId && Date.now() - _liveViewersCache.at < STREAM_INFO_CACHE_MS) {
+    return _liveViewersCache.count;
+  }
+
+  try {
+    if (!_hasQuota()) {
+      log.warn('[YouTube] Live viewer fetch skipped — quota exhausted');
+      return _liveViewersCache.count;
+    }
+    const fetch = await _getFetch();
+    const url   = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${videoId}&key=${YT_API_KEY}`;
+    const res   = await fetch(url);
+    if (!res.ok) { log.warn(`[YouTube] Live viewer fetch failed: ${res.status}`); return _liveViewersCache.count; }
+    const data  = await res.json();
+    _consumeQuota(1);
+    const raw = data?.items?.[0]?.liveStreamingDetails?.concurrentViewers;
+    const count = raw != null ? parseInt(raw, 10) : 0;
+    _liveViewersCache = { videoId, count: Number.isFinite(count) ? count : 0, at: Date.now() };
+    return _liveViewersCache.count;
+  } catch (err) {
+    log.warn('[YouTube] Live viewer fetch error:', err.message);
+    return _liveViewersCache.count;
+  }
+}
+
 // ── Like count poller ─────────────────────────────────────────────────────
 
 async function _fetchLikeCount(videoId) {
@@ -1294,6 +1362,19 @@ module.exports = {
    */
   async getSubscriberCount() {
     return _fetchSubscriberCount();
+  },
+
+  /**
+   * Concurrent (live) viewer count for the ACTIVE live video, or 0 when the
+   * channel isn't live / the API key is missing. Uses one quota unit per call
+   * (videos.list part=liveStreamingDetails) and caches per videoId for
+   * STREAM_INFO_CACHE_MS so stream-info's poller never hammers the API.
+   *
+   * Issue #25: stream-info folds this into the combined viewcount.
+   * @returns {Promise<number>}
+   */
+  async getLiveViewerCount() {
+    return _fetchLiveViewerCount();
   },
 
   /**

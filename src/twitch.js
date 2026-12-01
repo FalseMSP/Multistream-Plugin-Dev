@@ -747,6 +747,10 @@ async function startTwitch(queue) {
       color:           tags['color'] ?? '',
       emotes:          tags['emotes-raw'] ?? '',   // raw string e.g. "302856228:0-6,8-14/emotesv2_abc:16-22"
       thirdPartyEmotes: _thirdPartyEmotes,
+      // Raw badges tag, e.g. "broadcaster/1,subscriber/3,vip/0" — consumed by
+      // the member-tiers plugin (issue #26) for subscriber-tier XP/points
+      // boosts and supporter badges on the dashboard / overlay (issue #30).
+      twitchBadges:    tags['badges-raw'] ?? tags.badges ?? '',
     });
   });
 

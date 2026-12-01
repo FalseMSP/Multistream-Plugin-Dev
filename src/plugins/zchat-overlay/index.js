@@ -141,9 +141,14 @@ _loadSettings();
 // dashboard chat column can produce identical emote segments — see that
 // module for the implementation.
 
-function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId) {
+function pushMessage(platform, username, message, color, emotesTag, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId, memberTier, isMod, isVerified, paid) {
   const segments = buildSegments(message, emotesTag, ytEmotes, thirdPartyEmotes);
-  const entry = { id: ++msgId, platform, username, message, color: color ?? '', segments, level: level ?? null, levelColor: levelColor ?? null, sourceId: sourceId ?? null };
+  const entry = {
+    id: ++msgId, platform, username, message, color: color ?? '', segments,
+    level: level ?? null, levelColor: levelColor ?? null, sourceId: sourceId ?? null,
+    // Member tier + badges (issues #28/#30) + paid highlight (issue #29).
+    memberTier: memberTier ?? null, isMod: !!isMod, isVerified: !!isVerified, paid: !!paid,
+  };
 
   const list = state[platform];
   list.push(entry);
@@ -330,6 +335,47 @@ function buildPage(mode) {
     text-shadow: 0 1px 3px rgba(0,0,0,0.9);
   }
 
+  /* ── Membership / paid styling (issues #28 / #29 / #30) ────────────────── */
+
+  /* Supporter badges (issue #30): Twitch sub star + YouTube member shield,
+     tiered by colour — gray T1, silver T2, gold T3. Rendered next to the
+     username, before the Lv badge. */
+  .member-badge, .mod-badge, .verified-badge {
+    flex-shrink: 0;
+    font-size: 0.68em;
+    font-weight: 700;
+    line-height: 1.4;
+    border-radius: 4px;
+    padding: 0 4px;
+    margin-top: 1px;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+  }
+  .member-badge            { color: #b9bbbe; background: rgba(185,187,190,0.12); border: 1px solid rgba(185,187,190,0.35); }
+  .member-badge.tier-2     { color: #c0c0c0; background: rgba(192,192,192,0.14); border-color: rgba(192,192,192,0.45); }
+  .member-badge.tier-3     { color: #ffd166; background: rgba(255,209,102,0.14); border-color: rgba(255,209,102,0.5); }
+  .mod-badge               { color: #00ff7f; background: rgba(0,255,127,0.10); border: 1px solid rgba(0,255,127,0.35); }
+  .verified-badge          { color: #7ec8ff; background: rgba(126,200,255,0.10); border: 1px solid rgba(126,200,255,0.35); }
+
+  /* Paid messages (issue #29): supers get a moving rainbow gradient on the
+     username — "money in chat" should be impossible to miss. */
+  .username.paid-rainbow {
+    background: linear-gradient(90deg, #ff5f6d, #ffc371, #7ee8a2, #7ec8ff, #b084ff, #ff5f6d);
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: rainbow-slide 3s linear infinite;
+  }
+  @keyframes rainbow-slide {
+    from { background-position: 0% 0%; }
+    to   { background-position: 300% 0%; }
+  }
+
+  /* Tier-2+ members (issue #28): red-tinted row highlight, same visual
+     language as the first-this-stream banner but without its badge. */
+  .msg.member-t2 { background: rgba(255, 70, 70, 0.08); border-left: 2px solid rgba(255, 70, 70, 0.55); }
+
   .separator {
     flex-shrink: 0;
     color: rgba(255,255,255,0.4);
@@ -407,12 +453,47 @@ function buildPage(mode) {
 
     var nameEl = document.createElement('span');
     nameEl.className = 'username';
+    // Paid messages (issue #29) and "!color rainbow" T3 supporters (#27):
+    // animated rainbow gradient on the username.
+    var rainbow = msg.paid || msg.color === 'rainbow';
+    if (rainbow) nameEl.classList.add('paid-rainbow');
     var nameColor = msg.color || (COMBINED ? (ACCENTS[msg.platform] || '#ffffff') : null);
-    if (nameColor) {
+    if (nameColor && nameColor !== 'rainbow' && !rainbow) {
       nameEl.style.color = nameColor;
       nameEl.style.textShadow = '0 0 8px ' + nameColor + '88, 0 1px 3px rgba(0,0,0,0.9)';
     }
     nameEl.textContent = msg.username;
+
+    // Supporter badges (issue #30) — platform-flavoured icon + tier colour:
+    // Twitch sub star (★) or YouTube member shield (⛨), moderator sword (⚑)
+    // and verified check (✔) when the platform reports them. Sits between
+    // the username and the Lv badge.
+    var badgesAfterName = [];
+    if (msg.memberTier) {
+      var memberEl = document.createElement('span');
+      memberEl.className = 'member-badge' + (msg.memberTier >= 2 ? ' tier-' + msg.memberTier : '');
+      memberEl.textContent = (msg.platform === 'youtube' ? '⛨' : '★') + (msg.memberTier >= 2 ? msg.memberTier : '');
+      memberEl.title = (msg.platform === 'youtube' ? 'Channel member' : 'Subscriber') + ' — Tier ' + msg.memberTier;
+      badgesAfterName.push(memberEl);
+    }
+    if (msg.isMod) {
+      var modEl = document.createElement('span');
+      modEl.className = 'mod-badge';
+      modEl.textContent = '⚑';
+      modEl.title = 'Moderator';
+      badgesAfterName.push(modEl);
+    }
+    if (msg.isVerified) {
+      var verEl = document.createElement('span');
+      verEl.className = 'verified-badge';
+      verEl.textContent = '✔';
+      verEl.title = 'Verified';
+      badgesAfterName.push(verEl);
+    }
+
+    // Tier-2+ member highlight (issue #28): red row tint, no badge — the
+    // supporter badge above already says why.
+    if (msg.memberTier >= 2) row.classList.add('member-t2');
 
     // Level badge (leveling plugin stamps msg.level + msg.levelColor) — sits
     // between the username and the message separator. Toggleable via
@@ -459,6 +540,7 @@ function buildPage(mode) {
     }
 
     row.appendChild(nameEl);
+    for (var b = 0; b < badgesAfterName.length; b++) row.appendChild(badgesAfterName[b]);
     row.appendChild(sep);
     row.appendChild(textEl);
     feed.appendChild(row);
@@ -611,16 +693,20 @@ function init(context) {
     if (!msg) return;
 
     const { platform, username, message, color, emotes, ytEmotes, thirdPartyEmotes, level, levelColor, sourceId } = msg;
+    // Member tier + badges (issues #28/#30) and paid messages (issue #29).
+    // member-tiers stamps memberTier / memberIsMod / memberIsVerified;
+    // youtube.js stamps paid=true on superchat / supersticker pushes.
+    const { memberTier, memberIsMod, memberIsVerified, paid } = msg;
     if (!message || !username) return;
     if (bannedUsers.isBanned(username)) return;
 
     if (platform === 'youtube') {
-      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor, sourceId);
+      pushMessage('youtube', username, message, color, undefined, ytEmotes ?? emotes, thirdPartyEmotes, level, levelColor, sourceId, memberTier, memberIsMod, memberIsVerified, paid);
       return;
     }
 
     if (platform === 'twitch') {
-      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor, sourceId);
+      pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor, sourceId, memberTier, memberIsMod, memberIsVerified, paid);
     }
   });
 }
