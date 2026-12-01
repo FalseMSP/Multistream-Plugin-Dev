@@ -195,16 +195,19 @@ assert.strictEqual(memberTiers.multiplierFor('T3VIEWER'), 5, 'lookup is case-ins
   assert.strictEqual(leveling.getXp('PlainViewer') - b2, 1, 'non-member earns 1x message XP');
 
   // ── Dashboard + overlay markup (issues #28 / #29 / #30) ───────────────────
+  // The T2+ red row tint lives on the DASHBOARD ONLY — the OBS overlay
+  // stays untinted so its animated rainbow usernames (paid supers + T3
+  // !color rainbow) keep their saturation on stream.
   const dashSrc = fs.readFileSync(
     path.join(__dirname, '..', 'src', 'dashboard', 'views', 'dashboard-page.js'), 'utf8');
-  assert.ok(dashSrc.includes('chat-msg--member-t2'), 'dashboard: t2 highlight class exists');
+  assert.ok(dashSrc.includes('chat-msg--member-t2'), 'dashboard: t2 red row tint present');
   assert.ok(dashSrc.includes('paid-rainbow'), 'dashboard: rainbow username class exists');
   assert.ok(dashSrc.includes('chat-member-badge'), 'dashboard: supporter badge class exists');
   assert.ok(dashSrc.includes('chat-mod-badge'), 'dashboard: mod badge class exists');
 
   const overlaySrc = fs.readFileSync(
     path.join(__dirname, '..', 'src', 'plugins', 'zchat-overlay', 'index.js'), 'utf8');
-  assert.ok(overlaySrc.includes('member-t2'), 'overlay: t2 highlight class exists');
+  assert.ok(!overlaySrc.includes('.msg.member-t2'), 'overlay: no t2 row tint (would wash out rainbow usernames)');
   assert.ok(overlaySrc.includes('paid-rainbow'), 'overlay: rainbow username class exists');
   assert.ok(overlaySrc.includes('member-badge'), 'overlay: supporter badge class exists');
 

@@ -431,9 +431,11 @@ function buildPage(mode) {
     to   { background-position: 300% 0%; }
   }
 
-  /* Tier-2+ members (issue #28): red-tinted row highlight, same visual
-     language as the first-this-stream banner but without its badge. */
-  .msg.member-t2 { background: rgba(255, 70, 70, 0.08); border-left: 2px solid rgba(255, 70, 70, 0.55); }
+  /* Tier-2+ members (issue #28): no row tint on the overlay — the red
+     highlight washed out the animated rainbow usernames (paid supers +
+     T3 !color rainbow) in the combined feed. The dashboard chat column
+     keeps the tint; here the tier-coloured supporter badge left of the
+     username is the highlight. */
 
   .separator {
     flex-shrink: 0;
@@ -556,9 +558,10 @@ function buildPage(mode) {
     }
     nameEl.textContent = msg.username;
 
-    // Tier-2+ member highlight (issue #28): red row tint, no badge — the
-    // supporter badge on the left already says why.
-    if (msg.memberTier >= 2) row.classList.add('member-t2');
+    // Tier-2+ members (issue #28): on the overlay the supporter badge on
+    // the left (silver star / gold crown / gold camera) is the highlight —
+    // no row tint here, it washed out the animated rainbow usernames
+    // (paid supers + T3 !color rainbow). The dashboard keeps the tint.
 
     // Level badge (leveling plugin stamps msg.level + msg.levelColor) — sits
     // between the username and the message separator. Toggleable via

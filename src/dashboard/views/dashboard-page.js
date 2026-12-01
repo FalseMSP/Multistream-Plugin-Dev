@@ -266,7 +266,9 @@ function buildDashboardPage() {
 
   /* Tier-2+ sub / channel member highlight (issue #28): red tint, same
      visual language as first-this-stream — deliberately WITHOUT a text
-     badge (the supporter icon already conveys it). */
+     badge (the supporter icon already conveys it). Dashboard-only: the
+     OBS overlay keeps its rows untinted so the animated rainbow usernames
+     (paid supers + T3 !color rainbow) stay saturated on stream. */
   .chat-msg--member-t2 {
     background: rgba(255, 70, 70, 0.08);
     border-radius: 4px;
@@ -1642,6 +1644,8 @@ function buildDashboardPage() {
 
     // Tier-2+ member highlight (issue #28): red row tint, no text badge —
     // the supporter icon (left of the name) already conveys membership.
+    // Dashboard-only (the OBS overlay stays untinted — the tint washed out
+    // its animated rainbow usernames).
     if (msg.memberTier >= 2) row.classList.add('chat-msg--member-t2');
     // Paid row edge (issue #29).
     if (msg.paid) row.classList.add('chat-msg--paid');
