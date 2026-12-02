@@ -229,12 +229,22 @@ for (const platform of ['youtube', 'twitch']) {
         if (m.isVerified) out += icon(CHECK, '#7ec8ff', 'Verified');
         return out;
       }
+      // Username: rainbow for paid supers (#29) and T3 "!color rainbow"
+      // (#27) — same gradient as the overlay pages; plain colour otherwise.
+      function nameStyle(m) {
+        if (m.paid || m.color === 'rainbow') {
+          return 'background:linear-gradient(90deg,#ff5f6d,#ffc371,#7ee8a2,#7ec8ff,#b084ff,#ff5f6d);' +
+            'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
+            '-webkit-text-fill-color:transparent;animation:paid-rainbow-slide 3s linear infinite';
+        }
+        return 'color:' + (m.color || '#aaa');
+      }
       const last = data?.messages?.slice(-3) ?? [];
       if (!last.length) { el.textContent = 'No messages yet.'; return; }
       el.innerHTML = last.map(m =>
         '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
         badges(m) +
-        '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
+        '<b style="' + nameStyle(m) + '">' + esc(m.username) + '</b>' +
         ((data.showLevels !== false && m.level) ? lvBadge(m) : '') +
         ': ' + esc(m.message) + '</div>'
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
@@ -287,12 +297,22 @@ const combinedOpts = {
         if (m.isVerified) out += icon(CHECK, '#7ec8ff', 'Verified');
         return out;
       }
+      // Username: rainbow for paid supers (#29) and T3 "!color rainbow"
+      // (#27) — same gradient as the overlay pages; plain colour otherwise.
+      function nameStyle(m) {
+        if (m.paid || m.color === 'rainbow') {
+          return 'background:linear-gradient(90deg,#ff5f6d,#ffc371,#7ee8a2,#7ec8ff,#b084ff,#ff5f6d);' +
+            'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
+            '-webkit-text-fill-color:transparent;animation:paid-rainbow-slide 3s linear infinite';
+        }
+        return 'color:' + (m.color || '#aaa');
+      }
       const last = data?.messages?.slice(-3) ?? [];
       if (!last.length) { el.textContent = 'No messages yet.'; return; }
       el.innerHTML = last.map(m =>
         '<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' +
         badges(m) +
-        '<b style="color:' + (m.color || '#aaa') + '">' + esc(m.username) + '</b>' +
+        '<b style="' + nameStyle(m) + '">' + esc(m.username) + '</b>' +
         ((data.showLevels !== false && m.level) ? lvBadge(m) : '') +
         ' [' + esc(m.platform) + ']: ' + esc(m.message) + '</div>'
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
@@ -424,6 +444,11 @@ function buildPage(mode) {
     background-clip: text;
     color: transparent;
     -webkit-text-fill-color: transparent;
+    /* The base .username rule shadows every name; on transparent
+       gradient-clipped glyphs that shadow renders THROUGH the rainbow and
+       muddies it (dark halo). The dashboard's rainbow looks crisp because
+       its usernames carry no shadow — match that here. */
+    text-shadow: none;
     animation: rainbow-slide 3s linear infinite;
   }
   @keyframes rainbow-slide {
