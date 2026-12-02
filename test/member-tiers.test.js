@@ -210,6 +210,24 @@ assert.strictEqual(memberTiers.multiplierFor('T3VIEWER'), 5, 'lookup is case-ins
   assert.ok(!overlaySrc.includes('.msg.member-t2'), 'overlay: no t2 row tint (would wash out rainbow usernames)');
   assert.ok(overlaySrc.includes('paid-rainbow'), 'overlay: rainbow username class exists');
   assert.ok(overlaySrc.includes('member-badge'), 'overlay: supporter badge class exists');
+  // Rainbow fidelity (addendum 5): the base .username rule shadows every
+  // name; on transparent gradient-clipped glyphs that dark shadow renders
+  // through and muddies the rainbow — the class must clear it (the
+  // dashboard's rainbow is crisp precisely because its names have none).
+  // (Slice up to '@keyframes rainbow-slide' — a bare 'rainbow-slide' would
+  // match the widget's `animation:paid-rainbow-slide` string earlier in
+  // the file and invert the slice.)
+  const rainbowRule = overlaySrc.slice(
+    overlaySrc.indexOf('.username.paid-rainbow'),
+    overlaySrc.indexOf('@keyframes rainbow-slide'));
+  assert.ok(/text-shadow:\s*none/.test(rainbowRule), 'overlay: rainbow username clears the dark text-shadow');
+  // Widgets (dashboard render surface): m.color === 'rainbow' must NOT be
+  // emitted as a literal inline `color:rainbow` (invalid CSS → silently
+  // ignored); both widget renderers route rainbow names through the
+  // gradient instead.
+  const literalRainbowColor = /color:\s*'?rainbow'?\b/.test(overlaySrc);
+  assert.ok(!literalRainbowColor, 'overlay widgets: no literal color:rainbow inline style');
+  assert.strictEqual((overlaySrc.match(/nameStyle/g) ?? []).length, 4, 'overlay widgets: both renderers define + use nameStyle');
 
   console.log('✅ member-tiers + issues #26–#30 behaviour: all assertions passed');
 })().catch(err => { console.error(err); process.exit(1); });
