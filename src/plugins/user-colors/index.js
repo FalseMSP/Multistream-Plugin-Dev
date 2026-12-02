@@ -126,11 +126,18 @@ function _loadColors() {
   try {
     const data = JSON.parse(fs.readFileSync(COLORS_FILE, 'utf8'));
     for (const [username, entry] of Object.entries(data)) {
-      if (entry && typeof entry.color === 'string' && HEX_RE.test(entry.color)) {
-        _colors.set(username.toLowerCase(), {
-          color:  entry.color.toUpperCase(),
-          source: entry.source === 'chosen' ? 'chosen' : 'random',
-        });
+      if (entry && typeof entry.color === 'string') {
+        const color = entry.color.toLowerCase() === 'rainbow' ? 'rainbow' : entry.color.toUpperCase();
+        // Accept hex colors AND the 'rainbow' sentinel (issue #27): a strict
+        // HEX_RE-only check here silently dropped every saved rainbow on
+        // restart — the viewer lost their T3 perk and resolveColor() then
+        // overwrote it with a random default on the next save.
+        if (color === 'rainbow' || HEX_RE.test(color)) {
+          _colors.set(username.toLowerCase(), {
+            color,
+            source: entry.source === 'chosen' ? 'chosen' : 'random',
+          });
+        }
       }
     }
     log.info(`[user-colors] Loaded ${_colors.size} color assignment(s) from ${COLORS_FILE}`);
@@ -216,9 +223,13 @@ function _normalizeName(raw) {
 }
 
 /** Single-line palette listing (fits YouTube's 200-char cap — verified below). */
-function _paletteListText(currentHex) {
+function _paletteListText(currentColor) {
   const names = PALETTE.map(c => c.name).join(', ');
-  const cur   = PALETTE.find(c => c.hex === currentHex?.toUpperCase());
+  // Match by identity, not hex-vs-hex only — the rainbow sentinel ('rainbow')
+  // is not a hex and would never match, leaving rainbow holders shown the
+  // generic "set: !color" tail instead of their current color.
+  const cur   = PALETTE.find(c => c.hex === currentColor
+    || (typeof currentColor === 'string' && c.hex === currentColor.toUpperCase()));
   // Compact "yours" tail — the rainbow entry's long title would overflow
   // YouTube's 200-char message cap, so the tier note is dropped here (the
   // !color denial already explains the T3 gate).

@@ -180,6 +180,34 @@ assert.strictEqual(memberTiers.multiplierFor('T3VIEWER'), 5, 'lookup is case-ins
   assert.strictEqual(userColors.getColor('T3Person'), 'rainbow', 'T3 member set rainbow');
   assert.notStrictEqual(userColors.getColor('NotAMember'), 'rainbow', 'non-member denied rainbow');
 
+  // ── Rainbow survives a restart (issue #27 persistence) ────────────────────
+  // _loadColors used to validate every entry with a strict #RRGGBB regex and
+  // silently dropped the 'rainbow' sentinel — a T3 viewer's saved rainbow
+  // vanished on every restart (and resolveColor would then overwrite it with
+  // a random default on the next debounced save). Simulate the restart: flush
+  // the debounced save, snapshot the on-disk JSON, evict the module from the
+  // require cache and re-init — the reload must keep the rainbow AND resolve
+  // to it (not reassign), and bare !color must say "yours: Rainbow".
+  const COLORS_FILE = path.join(__dirname, '..', 'src', 'plugins', 'user-colors', 'colors.json');
+  await new Promise(r => setTimeout(r, 2500)); // user-colors save debounce (2 s)
+  const onDisk = JSON.parse(fs.readFileSync(COLORS_FILE, 'utf8'));
+  assert.strictEqual(onDisk.t3person?.color, 'rainbow', 'rainbow saved to colors.json');
+  // Evict ONLY the require-cache entry (never the file itself) so the next
+  // require() re-runs the module top-to-bottom, init() re-reads colors.json.
+  const userColorsPath = require.resolve('../src/plugins/user-colors');
+  delete require.cache[userColorsPath];
+  const userColorsReloaded = require('../src/plugins/user-colors');
+  userColorsReloaded.init();
+  assert.strictEqual(userColorsReloaded.getColor('T3Person'), 'rainbow', 'rainbow survives restart');
+  assert.strictEqual(userColorsReloaded.resolveColor('T3Person', '#1E90FF'), 'rainbow',
+    'resolved color after restart is the rainbow, not a reassignment');
+  const restartReplies = [];
+  const restartSend = (t) => restartReplies.push(t);
+  userColorsReloaded.onChatReady({ twitch: restartSend, youtube: null, youtubeSession: null });
+  await userColorsReloaded.processMessage({ platform: 'twitch', username: 'T3Person', message: '!color', videoId: null });
+  assert.ok(restartReplies.some(t => t.includes('yours: Rainbow')),
+    `bare !color after restart must show "yours: Rainbow" — got: ${restartReplies[0] ?? '(no reply)'}`);
+
   // ── Leveling multiplier integration (issue #26) ───────────────────────────
   const leveling = require('../src/plugins/leveling');
   leveling.init({});
