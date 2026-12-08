@@ -17,30 +17,43 @@
     font-family: 'Inter', system-ui, sans-serif;
   }
 
-  /* Centered both axes — the whole point of the overlay (issue #33). */
+  /* Fill-the-screen follow-up: the text area is the whole viewport with a
+     10px margin on every side. */
   body {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 0 4vw;
+    padding: 10px;
     text-align: center;
   }
 
-  /* Matches the style of the current text elements (sub-counter rows):
-     white, weight 800, soft dark shadow for legibility over any scene. */
+  /* #text is the fixed fill box (viewport minus the 20px total margin);
+     #fit is the measured text block inside it. The font size is chosen
+     per message by fit() below — short messages render huge, long ones
+     wrap and shrink just enough to still fill the area. White weight-800
+     text + soft legibility shadow matches the other overlays. */
   #text {
-    font-size: 34px;
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+
     font-weight: 800;
     color: #ffffff;
     letter-spacing: 0.02em;
     text-shadow: 0 1px 4px rgba(0,0,0,0.85);
-    line-height: 1.25;
-    max-width: 92vw;
-    word-wrap: break-word;
-    overflow-wrap: break-word;
+    line-height: 1.1;
 
     opacity: 1;
     transition: opacity 0.5s ease;
+  }
+
+  #fit {
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   #text.swap { opacity: 0; }
@@ -49,7 +62,7 @@
 </style>
 </head>
 <body>
-  <div id="text" role="status" aria-live="polite"></div>
+  <div id="text" role="status" aria-live="polite"><div id="fit"></div></div>
   <span class="visually-hidden" id="status">Waiting for messages…</span>
 
 <script>
@@ -57,7 +70,8 @@
   // The server sends { messages, index, rotateMs } on every change; we keep
   // rotating locally on the cadence and UPDATE the server pointer lazily so
   // restarts resume mid-rotation. Empty list → render nothing (transparent).
-  var el        = document.getElementById('text');
+  var el        = document.getElementById('text');   // fill box (viewport − 20px)
+  var fitEl     = document.getElementById('fit');    // measured text block
   var statusEl  = document.getElementById('status');
   var messages  = [];
   var rotateMs  = 10000;
@@ -65,10 +79,33 @@
   var haveShown = false;      // first paint has no fade-in
   var timer     = null;
 
+  // ── Fill-the-screen auto-fit ────────────────────────────────────────────
+  // Largest integer-px font size at which the message still fits inside the
+  // fill box, found by binary search over forced reflows. Long words break
+  // anywhere (overflow-wrap: anywhere), so the binding constraint is the
+  // wrapped height; the width check is belt-and-braces.
+  var FIT_MIN_PX = 16;   // never unreadably small
+  var FIT_MAX_PX = 800;  // sanity cap for one-word messages on 4K canvases
+
+  function fit() {
+    if (!fitEl.textContent || el.clientWidth === 0 || el.clientHeight === 0) return;
+    var lo = FIT_MIN_PX, hi = FIT_MAX_PX, best = FIT_MIN_PX;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      fitEl.style.fontSize = mid + 'px';
+      var ok = fitEl.scrollWidth <= el.clientWidth &&
+               fitEl.scrollHeight <= el.clientHeight;
+      if (ok) { best = mid; lo = mid + 1; }
+      else    { hi = mid - 1; }
+    }
+    fitEl.style.fontSize = best + 'px';
+  }
+
   function show(i) {
-    if (messages.length === 0) { el.textContent = ''; return; }
+    if (messages.length === 0) { fitEl.textContent = ''; return; }
     cursor = ((i % messages.length) + messages.length) % messages.length;
-    el.textContent = messages[cursor];
+    fitEl.textContent = messages[cursor];
+    fit();
     if (statusEl) statusEl.textContent = 'Showing ' + (cursor + 1) + ' of ' + messages.length;
   }
 
@@ -113,6 +150,15 @@
     messages = next;
     if (!haveShown) { show(start); haveShown = true; }
     schedule();
+  }
+
+  // OBS resizing the browser source re-lays the fill box out — re-fit.
+  window.addEventListener('resize', fit);
+
+  // The Google-Fonts stylesheet lands after first paint; a fit measured
+  // with the fallback font would pick a stale size — re-fit once ready.
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () { fit(); });
   }
 
   function connect() {

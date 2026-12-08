@@ -52,6 +52,37 @@ test('page centers the text on both axes (flex center on body)', () => {
   assert.ok(/text-align:\s*center/.test(OVERLAY_SRC), 'text itself centered');
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+console.log('\n── overlay page: fill-the-screen follow-up (10px margins) ──');
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('text area fills the whole viewport inset by 10px on every side', () => {
+  assert.ok(/body\s*{[^}]*padding:\s*10px/s.test(OVERLAY_SRC), 'body inset 10px all around');
+  assert.ok(/html,\s*body\s*{[^}]*width:\s*100vw[^}]*height:\s*100vh/s.test(OVERLAY_SRC) ||
+            /html,\s*body\s*{[^}]*height:\s*100vh[^}]*width:\s*100vw/s.test(OVERLAY_SRC),
+    'viewport-sized root');
+});
+
+test('fill box occupies the full margin-adjusted area (100% × 100%)', () => {
+  assert.ok(/#text\s*{[^}]*width:\s*100%/s.test(OVERLAY_SRC), 'full width');
+  assert.ok(/#text\s*{[^}]*height:\s*100%/s.test(OVERLAY_SRC), 'full height');
+});
+
+test('font size auto-fits per message: short text huge, long text wraps + shrinks', () => {
+  assert.ok(/function fit\(\)/.test(OVERLAY_SRC), 'fit routine exists');
+  assert.ok(/scrollWidth\s*<=\s*el\.clientWidth/.test(OVERLAY_SRC) &&
+            /scrollHeight\s*<=\s*el\.clientHeight/.test(OVERLAY_SRC),
+    'measures both wrapped height and width against the fill box');
+  assert.ok(/while \(lo <= hi\)/.test(OVERLAY_SRC), 'binary search over font sizes');
+  assert.ok(/overflow-wrap:\s*anywhere/.test(OVERLAY_SRC), 'long words break instead of overflowing');
+  assert.ok(/fitEl\.style\.fontSize = best \+ 'px'/.test(OVERLAY_SRC), 'best size applied');
+});
+
+test('re-fits when the browser source is resized or the webfont lands', () => {
+  assert.ok(/addEventListener\('resize',\s*fit\)/.test(OVERLAY_SRC), 'resize listener');
+  assert.ok(/document\.fonts\.ready/.test(OVERLAY_SRC), 'webfont-ready re-fit');
+});
+
 test('transparent background (OBS browser source)', () => {
   assert.ok(/background:\s*transparent/.test(OVERLAY_SRC));
 });
