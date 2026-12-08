@@ -22,6 +22,18 @@
 
 const { getSortedWidgets, _widgetsMap } = require('../widget-registry');
 
+/**
+ * JSON-in-<script> hardening (surfaced by issue #33's onscreen-text widget):
+ * a widget payload may legitimately contain the literal sequence "</script>"
+ * (e.g. a chat mirror message quoting one). Raw JSON.stringify output embeds
+ * it verbatim, and the HTML parser terminates the client script block at
+ * that point — blanking the whole dashboard. Escape "<" as \u003c in the
+ * JSON we interpolate so no embedded sequence can ever close the script.
+ */
+function _safeJsonLiteral(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
 function buildDashboardPage() {
   const sorted = getSortedWidgets()
     .sort((a, b) => a.order - b.order);
@@ -849,9 +861,9 @@ function buildDashboardPage() {
 
 <script>
 (function () {
-  const WIDGETS     = ${JSON.stringify(widgetMeta)};
-  const initialData = ${JSON.stringify(initialData)};
-  const ALL_COMMANDS = ${JSON.stringify(allCommandsMeta)};
+  const WIDGETS     = ${_safeJsonLiteral(widgetMeta)};
+  const initialData = ${_safeJsonLiteral(initialData)};
+  const ALL_COMMANDS = ${_safeJsonLiteral(allCommandsMeta)};
 
   // Compile render functions
   const renderers = {};

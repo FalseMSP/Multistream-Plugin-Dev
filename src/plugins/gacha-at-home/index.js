@@ -68,6 +68,30 @@ const YT_SUB_BATCH_MS = 2000;
 let _ytSubBatchTimer = null;
 let _ytSubBatchUser  = null;
 
+// ─── Like-triggered pulls (issue #32) ─────────────────────────────────────
+// Likes used to fire a free anonymous pull each, which flooded the overlay.
+// They're now OFF by default. The toggle is a REAL slash command — /likepulls
+// — runnable from the dashboard's "/ Commands" panel or Discord (no chat
+// command), persisted in settings.json across restarts.
+const SETTINGS_FILE = path.resolve(__dirname, 'settings.json');
+
+let _likePullsEnabled = false; // issue #32: removed by default
+
+function _loadLikeSetting() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+    if (typeof raw?.likePullsEnabled === 'boolean') _likePullsEnabled = raw.likePullsEnabled;
+  } catch { /* absent or corrupt — keep the default (off) */ }
+}
+
+function _saveLikeSetting() {
+  try {
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ likePullsEnabled: _likePullsEnabled }, null, 2));
+  } catch (err) {
+    log.warn('[budgetgacha] Could not persist likePullsEnabled:', err.message);
+  }
+}
+
 // ─── Pull logic ──────────────────────────────────────────────────────────────
 
 function roll(isPremium) {
@@ -220,6 +244,8 @@ function _normaliseTitle(raw) {
 
 function init(context) {
   const q = context.queue;
+  _loadLikeSetting(); // issue #32: restore the /likepulls choice across restarts
+  log.info(`[budgetgacha] Like-triggered pulls: ${_likePullsEnabled ? 'ON' : 'OFF'} (/likepulls to toggle)`);
   _queue = q; // captured for the machine's dispatchRedeem callback
 
   // Build the pull machine now (it needs the queue for synthetic redeems).
@@ -265,17 +291,23 @@ function init(context) {
 
 
   log.info('[budgetgacha] Plugin loaded. Standard redeems:', STANDARD_REDEEM_TITLES.join(', '));
-  log.info('[budgetgacha] Premium redeems:', PREMIUM_REDEEM_TITLES.join(', '));
-  log.info('[budgetgacha] Triggers: Twitch follow → standard pull | YouTube subscribe → standard pull (batched)');
+  log.info('[budgetgacha] Premium redeems:', PREMIUM_REDEEM_TITLES.join(', '))
+  log.info('[budgetgacha] Triggers: Twitch follow → standard pull | YouTube subscribe → standard pull (batched) | likes → only when enabled (/likepulls)');
 }
 
 async function processMessage(msg) {
   // YouTube like events (type: 'like' injected by youtube.js like poller).
-  // Likes carry NO username, so the pull is anonymous: the reveal still plays
-  // on stream ("for a viewer"), but owner-awarded items (Pull Fragment) are
-  // discarded at reveal time instead of being assigned to that placeholder
-  // name and polluting fragments.json (issue #23).
+  // Issue #32: like-triggered pulls are OFF by default — flip them back on
+  // with /likepulls on (dashboard "/ Commands" panel or Discord). Likes carry
+  // NO username, so the pull is anonymous: the reveal still plays on stream
+  // ("for a viewer"), but owner-awarded items (Pull Fragment) are discarded
+  // at reveal time instead of being assigned to that placeholder name and
+  // polluting fragments.json (#23).
   if (msg.platform === 'youtube' && msg.type === 'like') {
+    if (!_likePullsEnabled) {
+      log.info('[budgetgacha] YT like seen — like pulls OFF (/likepulls on to enable)');
+      return { message: null };
+    }
     log.info('[budgetgacha] YT like → 1 standard pull (anonymous)');
     triggerPull({ user: 'a viewer', isPremium: false, anonymous: true });
     return { message: null };
@@ -312,6 +344,49 @@ async function processMessage(msg) {
   return { message: msg };
 }
 
+// ─── /likepulls slash command (issue #32) ──────────────────────────────────
+// "make the toggle in dashboard through / command" — a REAL slash command, so
+// it shows up in the dashboard's "/ Commands" panel (autocomplete + on/off
+// dropdown) and in Discord. dispatchCommand → handlePluginInteraction → here;
+// no chat parsing, no badge checks.
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
+
+const commandLikePulls = new SlashCommandBuilder()
+  .setName('likepulls')
+  .setDescription('Toggle like = free budget gacha pull (issue #32)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addStringOption(o => o
+    .setName('state')
+    .setDescription('On or off (omit to toggle)')
+    .addChoices(
+      { name: 'on',  value: 'on' },
+      { name: 'off', value: 'off' },
+    ));
+
+async function handleInteraction(interaction) {
+  if (interaction.commandName !== 'likepulls') return false;
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const picked = interaction.options.getString('state'); // 'on' | 'off' | null
+  const next   = picked ? picked === 'on' : !_likePullsEnabled; // bare = toggle
+
+  if (next === _likePullsEnabled) {
+    await interaction.editReply(`ℹ️ Like pulls are already **${next ? 'ON' : 'OFF'}**.`);
+    return true;
+  }
+
+  _likePullsEnabled = next;
+  _saveLikeSetting();
+  log.info(`[budgetgacha] /likepulls ${next ? 'ON' : 'OFF'} by ${interaction.user?.tag ?? 'dashboard'}`);
+
+  const state = next
+    ? 'ON — every new YouTube like fires one anonymous pull'
+    : 'OFF — likes no longer fire free pulls';
+  await interaction.editReply(`✅ Like pulls **${next ? 'ON' : 'OFF'}**.\n${state}`);
+  return true;
+}
+
 module.exports = {
   id: 'budgetgacha',
   init,
@@ -322,4 +397,16 @@ module.exports = {
   // Exported so regression tests can assert owner-award flags on the real
   // table (test/fragment-discard.test.js — issue #23).
   LOOT_TABLE,
+
+  // Dashboard + Discord slash command (issue #32 dashboard-controlled toggle)
+  commands: [commandLikePulls],
+  handleInteraction,
+
+  // Test-only hooks (not part of the plugin contract) — issue #32: drive the
+  // like-pull gate without a live chat.
+  _resetLikeSettingForTest() {
+    _likePullsEnabled = false;
+    try { fs.unlinkSync(SETTINGS_FILE); } catch {}
+  },
+  _getLikePullsEnabledForTest() { return _likePullsEnabled; },
 };

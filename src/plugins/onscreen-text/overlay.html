@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Onscreen Text</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;800&display=swap">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    background: transparent;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Inter', system-ui, sans-serif;
+  }
+
+  /* Centered both axes — the whole point of the overlay (issue #33). */
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 4vw;
+    text-align: center;
+  }
+
+  /* Matches the style of the current text elements (sub-counter rows):
+     white, weight 800, soft dark shadow for legibility over any scene. */
+  #text {
+    font-size: 34px;
+    font-weight: 800;
+    color: #ffffff;
+    letter-spacing: 0.02em;
+    text-shadow: 0 1px 4px rgba(0,0,0,0.85);
+    line-height: 1.25;
+    max-width: 92vw;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+
+    opacity: 1;
+    transition: opacity 0.5s ease;
+  }
+
+  #text.swap { opacity: 0; }
+
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+  <div id="text" role="status" aria-live="polite"></div>
+  <span class="visually-hidden" id="status">Waiting for messages…</span>
+
+<script>
+  // ── Rotation: the overlay owns the clock ────────────────────────────────
+  // The server sends { messages, index, rotateMs } on every change; we keep
+  // rotating locally on the cadence and UPDATE the server pointer lazily so
+  // restarts resume mid-rotation. Empty list → render nothing (transparent).
+  var el        = document.getElementById('text');
+  var statusEl  = document.getElementById('status');
+  var messages  = [];
+  var rotateMs  = 10000;
+  var cursor    = 0;          // our live position (may drift from saved index)
+  var haveShown = false;      // first paint has no fade-in
+  var timer     = null;
+
+  function show(i) {
+    if (messages.length === 0) { el.textContent = ''; return; }
+    cursor = ((i % messages.length) + messages.length) % messages.length;
+    el.textContent = messages[cursor];
+    if (statusEl) statusEl.textContent = 'Showing ' + (cursor + 1) + ' of ' + messages.length;
+  }
+
+  function advance() {
+    if (messages.length < 2) return;
+    el.classList.add('swap');
+    setTimeout(function () {
+      show(cursor + 1);
+      el.classList.remove('swap');
+    }, 500); // half of the CSS transition — fade-out then fade-in
+  }
+
+  function schedule() {
+    if (timer) clearInterval(timer);
+    timer = setInterval(advance, rotateMs);
+  }
+
+  function apply(data) {
+    if (!data) return;
+    var next = Array.isArray(data.messages) ? data.messages : [];
+    rotateMs = Number(data.rotateMs) || 10000;
+
+    // Resync to the server's saved pointer ONLY when the list actually
+    // changed (length or content) — otherwise our local cursor wins, so a
+    // dashboard heartbeat doesn't yank the rotation back to message 0.
+    var same = next.length === messages.length &&
+               next.every(function (m, i) { return m === messages[i]; });
+    var start;
+    if (same) {
+      start = cursor;                     // keep our position
+    } else {
+      messages = next;
+      start = Number.isInteger(data.index) ? data.index : 0;
+      if (!haveShown) { show(start); haveShown = true; schedule(); return; }
+      el.classList.add('swap');
+      var self = this;
+      setTimeout(function () {
+        show(start);
+        el.classList.remove('swap');
+      }, 500);
+    }
+    messages = next;
+    if (!haveShown) { show(start); haveShown = true; }
+    schedule();
+  }
+
+  function connect() {
+    var es = new EventSource('/sse');
+    es.onmessage = function (e) {
+      try {
+        var payload = JSON.parse(e.data);
+        if (payload.type === 'section' && payload.id === 'onscreen-text') apply(payload.data);
+      } catch (err) { /* ignore malformed frames */ }
+    };
+    es.onerror = function () {
+      es.close();
+      setTimeout(connect, 3000);
+    };
+  }
+
+  connect();
+</script>
+</body>
+</html>

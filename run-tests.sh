@@ -6,7 +6,7 @@
 # Back-to-back processes can race those saves, so the whole run is wrapped
 # in a snapshot → restore: the working tree's runtime state is stashed to a
 # temp dir first and put back afterwards, whatever happens.
-cd /home/z/my-project/repo || exit 1
+cd "$(dirname "$0")" || exit 1
 
 STATE_FILES=(
   src/plugins/leveling/levels.json

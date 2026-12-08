@@ -55,10 +55,10 @@
     color: #ffffff;
     font-variant-numeric: tabular-nums;
     text-shadow: 0 1px 4px rgba(0,0,0,0.85);
-    transition: transform 0.25s ease;
   }
 
-  .count.bump { transform: scale(1.12); }
+  .count.up   { color: #4ade80; } /* gain — SocialBlade green */
+  .count.down { color: #f87171; } /* loss — SocialBlade red */
 
   .row.yt .label { color: rgba(255, 90, 90, 0.75); }
 </style>
@@ -76,8 +76,55 @@
   const count = document.getElementById('count-yt');
   let last = null;
 
+  // ── SocialBlade-style ticker (issue #31) ─────────────────────────────
+  // On every count change the number does NOT jump-cut to the new value —
+  // it rolls smoothly through every intermediate count (odometer style),
+  // tinted green while climbing and red while dipping, like the live sub
+  // counters on socialblade.com. A long roll (e.g. +300 confirmed jump)
+  // takes proportionally longer but still moves fast enough to feel live;
+  // a small wobble (±2..9) is a quick one-breath roll.
+  let animTimer  = null;   // setInterval handle for the roll
+  let animFrom   = null;    // where the roll started
+
   function fmt(n) {
     return Number(n).toLocaleString('en-US');
+  }
+
+  function stopRoll() {
+    if (animTimer) { clearInterval(animTimer); animTimer = null; }
+  }
+
+  // Distance-aware roll speed: tiny wobble ≈ 60 ms/step, big confirmed jumps
+  // accelerate so a +300 snap still finishes in ~2 s, not 18 s.
+  function stepDelay(from, to) {
+    const dist = Math.abs(to - from);
+    if (dist <= 10)  return 60;
+    if (dist <= 100) return 30;
+    return Math.max(6, Math.round(2000 / dist));
+  }
+
+  function rollTo(to) {
+    stopRoll();
+    const from = last == null ? to : last;
+    if (from === to) { count.textContent = fmt(to); return; }
+    animFrom = from;
+    const delay = stepDelay(from, to);
+    let cur = from;
+    animTimer = setInterval(() => {
+      if (to > cur)      { cur = Math.min(cur + 1, to); }
+      else if (to < cur) { cur = Math.max(cur - 1, to); }
+      else               { cur = to; }
+      count.textContent = fmt(cur);
+      // SocialBlade colouring: green while above where we started, red below.
+      if (cur > animFrom)      { count.classList.add('up');   count.classList.remove('down'); }
+      else if (cur < animFrom) { count.classList.add('down'); count.classList.remove('up'); }
+      else                     { count.classList.remove('up', 'down'); }
+      if (cur === to) {
+        stopRoll();
+        // let the final tint linger ~1 s, then back to plain white
+        setTimeout(() => { count.classList.remove('up', 'down'); }, 1000);
+      }
+    }, delay);
   }
 
   function apply(data) {
@@ -85,13 +132,14 @@
     const val = data.yt;
     row.classList.add('visible');
     if (last !== val) {
-      count.textContent = fmt(val);
-      if (last !== null) {
-        count.classList.remove('bump');
-        void count.offsetWidth; // restart animation
-        count.classList.add('bump');
+      if (last === null) {
+        // first paint — no roll from nothing, just show it
+        count.textContent = fmt(val);
+        last = val;
+      } else {
+        rollTo(val);
+        last = val;
       }
-      last = val;
     }
   }
 
@@ -107,6 +155,7 @@
     };
     es.onerror = () => {
       es.close();
+      stopRoll(); // don't leave a mid-roll timer running across reconnects
       setTimeout(connect, 3000);
     };
   }
