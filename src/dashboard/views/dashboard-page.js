@@ -21,6 +21,7 @@
  */
 
 const { getSortedWidgets, _widgetsMap } = require('../widget-registry');
+const { collisionBrowserJs } = require('../collision');
 
 /**
  * JSON-in-<script> hardening (surfaced by issue #33's onscreen-text widget):
@@ -1117,30 +1118,13 @@ function buildDashboardPage() {
   }
 
   // ── Mouse drag on widget headers ─────────────────────────────────────────
-  // ── Collision resolution (freeform mode) ────────────────────────────
-  // Cards could historically be dropped on top of each other. After a drag,
-  // push the moved card below the bottom edge of whatever it overlaps,
-  // repeating until it is clear (bounded so a pathological layout can't loop).
-  function _cardRect(card) {
-    const l = parseInt(card.style.left) || 0;
-    const t = parseInt(card.style.top)  || 0;
-    return { left: l, top: t, right: l + card.offsetWidth, bottom: t + card.offsetHeight };
-  }
-  function _rectsOverlap(a, b) {
-    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-  }
-  function resolveCollisions(moved) {
-    const others = [...gridInner.querySelectorAll('.widget-card')]
-      .filter(c => c !== moved);
-    let guard = 0;
-    while (guard++ < 60) {
-      const r = _cardRect(moved);
-      const hit = others.find(o => _rectsOverlap(r, _cardRect(o)));
-      if (!hit) break;
-      const hr = _cardRect(hit);
-      moved.style.top = (hr.bottom + 16) + 'px';
-    }
-  }
+  // Collision resolution (freeform mode) is spliced in from
+  // src/dashboard/collision.js — shared verbatim with the Node-side tests
+  // (test/collision.test.js). Shortest-path escape semantics: a dropped card
+  // that overlaps another is pushed out along whichever axial route (right /
+  // left / down / up) needs the least displacement, instead of the old
+  // always-shove-downward behaviour.
+${collisionBrowserJs()}
 
   let wDrag = null;
   grid.addEventListener('mousedown', (e) => {
