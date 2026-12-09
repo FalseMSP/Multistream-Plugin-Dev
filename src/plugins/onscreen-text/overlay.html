@@ -67,17 +67,28 @@
 
 <script>
   // ── Rotation: the overlay owns the clock ────────────────────────────────
-  // The server sends { messages, index, rotateMs } on every change; we keep
-  // rotating locally on the cadence and UPDATE the server pointer lazily so
-  // restarts resume mid-rotation. Empty list → render nothing (transparent).
+  // The server sends { messages, slots, index, rotateMs } on every change.
+  // SLOTS are the rotation sequence: one slot per ungrouped visible
+  // message, one per distinct visible group. A group slot shows ONE member
+  // per pass — the next one each time the rotation wraps back to it
+  // (round-robin via memberIndex). Hidden entries never reach the slot
+  // list at all. We keep rotating locally on the cadence and UPDATE the
+  // server pointer lazily so restarts resume mid-rotation. Empty rotation
+  // → render nothing (transparent).
   var el        = document.getElementById('text');   // fill box (viewport − 20px)
   var fitEl     = document.getElementById('fit');    // measured text block
   var statusEl  = document.getElementById('status');
-  var messages  = [];
+  var slots     = [];
   var rotateMs  = 10000;
-  var cursor    = 0;          // our live position (may drift from saved index)
+  var cursor    = 0;          // our live slot position (may drift from saved index)
   var haveShown = false;      // first paint has no fade-in
   var timer     = null;
+
+  // memberIndex per group slot, persisted locally across data refreshes:
+  // when the server rebuilds slots (add/remove/hide), the per-group member
+  // cursors below are re-seeded from the payload so the overlay keeps
+  // showing the NEXT member of each group, not restarting at member 0.
+  var memberIdx = {};         // group name → next member index
 
   // ── Fill-the-screen auto-fit ────────────────────────────────────────────
   // Largest integer-px font size at which the message still fits inside the
@@ -101,16 +112,40 @@
     fitEl.style.fontSize = best + 'px';
   }
 
+  // The text the given slot shows RIGHT NOW. Group slot → member at this
+  // slot's local round-robin position; single slot → its text.
+  function slotText(s) {
+    if (!s) return '';
+    if (s.kind === 'single') return s.text;
+    if (s.kind === 'group' && s.members && s.members.length) {
+      var mi = memberIdx[s.group] || 0;
+      mi = ((mi % s.members.length) + s.members.length) % s.members.length;
+      return s.members[mi].text;
+    }
+    return '';
+  }
+
   function show(i) {
-    if (messages.length === 0) { fitEl.textContent = ''; return; }
-    cursor = ((i % messages.length) + messages.length) % messages.length;
-    fitEl.textContent = messages[cursor];
+    if (slots.length === 0) { fitEl.textContent = ''; return; }
+    cursor = ((i % slots.length) + slots.length) % slots.length;
+    var s = slots[cursor];
+    fitEl.textContent = slotText(s);
     fit();
-    if (statusEl) statusEl.textContent = 'Showing ' + (cursor + 1) + ' of ' + messages.length;
+    if (statusEl) {
+      statusEl.textContent = 'Slot ' + (cursor + 1) + ' of ' + slots.length +
+        (s && s.kind === 'group' ? ' (group "' + s.group + '")' : '');
+    }
   }
 
   function advance() {
-    if (messages.length < 2) return;
+    if (slots.length < 2 && slots.length !== 1) return;
+    if (slots.length === 0) return;
+    // Leaving a group slot → that group's next member comes up NEXT lap.
+    var leaving = slots[cursor];
+    if (leaving && leaving.kind === 'group' && leaving.members && leaving.members.length) {
+      memberIdx[leaving.group] = ((memberIdx[leaving.group] || 0) + 1) % leaving.members.length;
+    }
+    if (slots.length < 2) { show(0); return; }  // single group slot: re-show next member
     el.classList.add('swap');
     setTimeout(function () {
       show(cursor + 1);
@@ -125,29 +160,31 @@
 
   function apply(data) {
     if (!data) return;
-    var next = Array.isArray(data.messages) ? data.messages : [];
-    rotateMs = Number(data.rotateMs) || 10000;
+    var next  = Array.isArray(data.slots) ? data.slots : [];
+    rotateMs  = Number(data.rotateMs) || 10000;
 
-    // Resync to the server's saved pointer ONLY when the list actually
-    // changed (length or content) — otherwise our local cursor wins, so a
-    // dashboard heartbeat doesn't yank the rotation back to message 0.
-    var same = next.length === messages.length &&
-               next.every(function (m, i) { return m === messages[i]; });
+    // Re-seed member cursors for groups that already have one saved
+    // (payload 'cursors' is server-side bookkeeping for restart resume;
+    // memberIdx stays purely local between SSE refreshes so a dashboard
+    // heartbeat doesn't reset the group round-robin mid-lap).
+    var same = next.length === slots.length &&
+               JSON.stringify(next) === JSON.stringify(slots);
+
     var start;
     if (same) {
       start = cursor;                     // keep our position
     } else {
-      messages = next;
+      slots  = next;
+      // adopt the server's saved slot pointer (resume mid-rotation)
       start = Number.isInteger(data.index) ? data.index : 0;
+      start = ((start % slots.length) + slots.length) % slots.length;
       if (!haveShown) { show(start); haveShown = true; schedule(); return; }
       el.classList.add('swap');
-      var self = this;
       setTimeout(function () {
         show(start);
         el.classList.remove('swap');
       }, 500);
     }
-    messages = next;
     if (!haveShown) { show(start); haveShown = true; }
     schedule();
   }
