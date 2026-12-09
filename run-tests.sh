@@ -15,6 +15,8 @@ STATE_FILES=(
   src/plugins/watch-streak/streaks.json
   src/plugins/zfirst-time-chatter/seen.json
   src/plugins/commands-list/state.json
+  src/plugins/yt-identity/yt-identity.json
+  src/plugins/0yt-points/.yt-points.json
   src/bans.json
 )
 

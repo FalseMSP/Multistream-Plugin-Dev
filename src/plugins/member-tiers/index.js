@@ -377,6 +377,27 @@ function onDonation(donation) {
 function init(context) {
   _loadTiers();
 
+  // ── YouTube rename migration (issue #35) ──────────────────────────────────
+  // Re-key a member's tier row when they rename their channel so the tier
+  // follows the person. Both rows → the higher tier wins (same person, same
+  // channel; the lower row is stale history).
+  try {
+    const ytIdentity = require('../yt-identity');
+    ytIdentity.onRename((oldLower, newLower) => {
+      const oldRow = _tiers.get(oldLower);
+      const newRow = _tiers.get(newLower);
+      if (!oldRow) return;
+      if (newRow) {
+        _tiers.set(newLower, (oldRow.tier ?? 0) >= (newRow.tier ?? 0) ? oldRow : newRow);
+      } else {
+        _tiers.set(newLower, oldRow);
+      }
+      _tiers.delete(oldLower);
+      _scheduleSave();
+      log.info(`[member-tiers] Tier row migrated on rename: ${oldLower} → ${newLower}`);
+    });
+  } catch { /* yt-identity unavailable — renames start fresh rows */ }
+
   // Twitch EventSub subscribe/resub/subgift events carry the exact tier —
   // subscribe to the donation stream like gacha/leveling do (queue.onDonation
   // is a plain pub-sub, every handler sees every donation).

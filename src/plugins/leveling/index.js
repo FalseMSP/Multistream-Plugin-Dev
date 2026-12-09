@@ -52,8 +52,17 @@
  *   without breaking the curve for everyone else.
  *
  * ── Chat commands ────────────────────────────────────────────────────────────
- *   !level       — your current level + XP, and XP needed for the next level
- *   !level top   — top 5 viewers by level/XP
+ *   !level       — your current level + XP, XP needed for the next level and
+ *                  your leaderboard spot (issue #34)
+ *   !level top   — top 5 viewers by level/XP (raw standings)
+ *   !lb          — public top-5 XP leaderboard (issue #34). The streamer's
+ *                  own rows are excluded (RedLifemc / @RedLifeLive), so the
+ *                  board is a viewer competition, not a coronation.
+ *
+ * ── YouTube renames (issue #35) ──────────────────────────────────────────────
+ *   yt-identity calls the registered migrator when a viewer renames their
+ *   channel; the XP row re-keys to the new handle so the level follows the
+ *   person. If both rows exist, the higher total wins (same person).
  *
  * ── Admin slash commands (Discord + dashboard command panel) ─────────────────
  *   /xp-add    user:<name> amount:<int>  — add XP to a viewer
@@ -102,7 +111,12 @@ const streamInfo   = require('../../stream-info');
 // Member tier multipliers (issue #26) — lazy require inside functions to
 // avoid a load-order dependency on the plugin loader (member-tiers is a
 // sibling plugin that may load after leveling).
+// YouTube identity (issue #35) — same lazy pattern: yt-identity re-keys a
+// viewer's XP row when they rename their channel, so a rename never zeroes
+// their level. Lazy because the loader order is alphabetical and this
+// module may load first.
 let memberTiers = null;
+let ytIdentity  = null;
 function _tierMultiplier(username) {
   try {
     memberTiers ??= require('../member-tiers');
@@ -143,6 +157,7 @@ const RAMP_LEVELS = 10;
 const LINEAR_STEP = 1300;
 
 const CMD_LEVEL     = /^!level(?:\s+(top))?\s*$/i;
+const CMD_LB        = /^!lb\s*$/i;
 
 // Resolve against THIS file's directory, not the process cwd (same review-W3
 // fix as yt-points): launching the bot elsewhere must not fork a second
@@ -375,13 +390,50 @@ function _sendLine(send, text) {
     .catch(e => log.error('[leveling] send error:', e.message));
 }
 
-/** "#1 alice (L7)" leaderboard text for !level top. */
+/** "#1 alice (L7)" leaderboard text for !level top / !lb. */
 function _leaderboardText(limit = 5) {
-  const sorted = [..._xp.entries()]
-    .sort((a, b) => b[1] - a[1])
+  const sorted = _sortedXp()
     .slice(0, limit);
   if (!sorted.length) return 'No levels yet!';
   return sorted.map(([name, xp], i) => `#${i + 1} ${name} (L${levelForXp(xp)})`).join(' | ');
+}
+
+/**
+ * XP rows, highest first — the single sort every leaderboard/rank uses.
+ * @returns {Array<[string, number]>}
+ */
+function _sortedXp() {
+  return [..._xp.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+/**
+ * Leaderboard rank (1-based) of a viewer by XP, or null when unranked
+ * (no XP yet, or every row excluded — see LB_EXCLUDE).
+ */
+function _rankOf(username) {
+  const key   = String(username ?? '').toLowerCase();
+  const rows  = _lbRows();
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i][0] === key) return i + 1;
+  }
+  return null;
+}
+
+/**
+ * Issue #34: the streamer's own accounts never appear in the public
+ * leaderboard ("NOT INCLUDING RedLifemc @RedLifeLive"). Matched on the
+ * lowercase username; @ in the handle is normalised away.
+ */
+const LB_EXCLUDE = new Set(['redlifemc', 'redlifelive']);
+
+/** Is this row hidden from the public !lb leaderboard? */
+function _lbExcluded(name) {
+  return LB_EXCLUDE.has(String(name).replace(/^@/, '').toLowerCase());
+}
+
+/** XP rows visible to the public leaderboard (streamer's rows dropped). */
+function _lbRows() {
+  return _sortedXp().filter(([name]) => !_lbExcluded(name));
 }
 
 /** Build a per-message reply fn from the documented chatReply contract. */
@@ -402,9 +454,10 @@ let _chatReply = { twitch: null, youtube: null, youtubeSession: null };
 function onChatReady(chatReply) {
   _chatReply = chatReply ?? _chatReply;
 
-  // dynamic — this plugin implements !level itself; the generic responder in
-  // add-commands leaves it alone. No platform restriction: both platforms.
-  commandsList.registerCommand('!level', 'Check your chat level (or !level top for leaderboard)', { dynamic: true });
+  // dynamic — this plugin implements !level/!lb itself; the generic responder in
+  // add-commands leaves them alone. No platform restriction: both platforms.
+  commandsList.registerCommand('!level', 'Check your chat level + lb spot (or !level top for standings)', { dynamic: true });
+  commandsList.registerCommand('!lb', 'Top 5 XP leaderboard (streamer excluded)', { dynamic: true });
 
   log.info('[leveling] Ready. Chat commands registered.');
 }
@@ -440,19 +493,30 @@ async function processMessage(msg) {
 
   // ── Commands: answered below (or by another plugin); never earn XP ────────
   if (text.startsWith('!')) {
+    const send = _replyFnFor(msg, _chatReply);
     const match = CMD_LEVEL.exec(text);
-    if (match) {
-      const send = _replyFnFor(msg, _chatReply);
-      if (match[1]?.toLowerCase() === 'top') {
+    const lbMatch = !match && CMD_LB.exec(text);
+    if (match || lbMatch) {
+      if (match?.[1]?.toLowerCase() === 'top') {
+        // !level top keeps the raw standings; !lb (issue #34) is the public
+        // leaderboard view — streamer's own rows excluded.
         _sendLine(send, '🏆 Top levels: ' + _leaderboardText(5));
+      } else if (lbMatch) {
+        const rows = _lbRows().slice(0, 5);
+        _sendLine(send, rows.length
+          ? '🏆 XP leaderboard: ' + rows.map(([name, xp], i) =>
+              `#${i + 1} ${name} (L${levelForXp(xp)})`).join(' | ')
+          : 'No levels yet!');
       } else {
         const xp        = _xp.get(username) ?? 0;
         const cur       = levelForXp(xp);
         const nextLevel = cur + 1;
         const needed    = xpForLevel(nextLevel) - xp;
+        const rank      = _rankOf(username);          // issue #34: lb spot
         _sendLine(send,
           `⭐ ${msg.username ?? username} is level ${cur} ` +
-          `(${_fmtNum(xp)} XP · ${_fmtNum(needed)} to L${nextLevel})`);
+          `(${_fmtNum(xp)} XP · ${_fmtNum(needed)} to L${nextLevel}` +
+          (rank ? ` · #${rank} on lb` : '') + ')');
       }
       return { message: null }; // suppress the command from the main feed
     }
@@ -537,6 +601,28 @@ function offLevelUp(fn) {
 
 function init(context) {
   _loadLevels();
+
+  // ── YouTube rename migration (issue #35) ──────────────────────────────────
+  // A viewer renaming their channel re-keys their XP row so the level and
+  // total follow the PERSON. New name wins when both rows exist (they are
+  // the same channel; the older row is stale history).
+  try {
+    ytIdentity ??= require('../yt-identity');
+    ytIdentity.onRename((oldLower, newLower) => {
+      if (_xp.has(oldLower) && _xp.has(newLower)) {
+        const merged = Math.max(_xp.get(oldLower), _xp.get(newLower));
+        _xp.set(newLower, merged);
+        _xp.delete(oldLower);
+      } else if (_xp.has(oldLower)) {
+        _xp.set(newLower, _xp.get(oldLower));
+        _xp.delete(oldLower);
+      }
+      _xpCooldowns.delete(oldLower);
+      _lastSeen.delete(oldLower);
+      _scheduleSave();
+      log.info(`[leveling] XP row migrated on rename: ${oldLower} → ${newLower}`);
+    });
+  } catch { /* yt-identity unavailable — renames just start fresh rows */ }
 
   // ── Twitch bits → donation XP ──────────────────────────────────────────────
   // Bits arrive via queue.pushDonation (EventSub channel.cheer, see twitch.js).

@@ -43,6 +43,15 @@
  * Slash commands:
  *   /streak user:<name> [platform]  — look up a viewer's streak(s)
  *   /streaks [platform]             — leaderboard of top 10 streaks
+ *
+ * Chat commands (issue #34):
+ *   !streak — your own streak across platforms + your position on the
+ *             all-platform streak leaderboard (best of both platforms).
+ *
+ * YouTube renames (issue #35):
+ *   yt-identity re-keys "youtube:<old name>" → "youtube:<new name>" when a
+ *   viewer renames their channel, so the streak follows the person. When
+ *   both rows exist the LONGER streak wins (same person, same channel).
  */
 
 const fs   = require('fs');
@@ -242,6 +251,67 @@ function _credit(username, platform, today) {
 }
 
 // ---------------------------------------------------------------------------
+// Chat command !streak (issue #34): own streak + leaderboard position
+// ---------------------------------------------------------------------------
+
+const CMD_STREAK = /^!streak\s*$/i;
+
+/**
+ * All-platform streak leaderboard entries, best first.
+ * One entry per viewer (their best platform streak), so the same person
+ * can't occupy two slots.
+ * @returns {Array<{plat, name, streak}>}
+ */
+function _lbEntries() {
+  const byViewer = new Map();
+  for (const [key, r] of Object.entries(_data)) {
+    if (!r || r.streak <= 0) continue;
+    const colonIdx = key.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const plat = key.slice(0, colonIdx);
+    const name = key.slice(colonIdx + 1);
+    const prev = byViewer.get(name);
+    if (!prev || r.streak > prev.streak) byViewer.set(name, { plat, name, streak: r.streak });
+  }
+  return [...byViewer.values()].sort((a, b) => b.streak - a.streak);
+}
+
+/** Leaderboard rank (1-based) of a viewer by their best streak, or null. */
+function _lbRankOf(username) {
+  const lower = String(username ?? '').toLowerCase();
+  const entries = _lbEntries();
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].name.toLowerCase() === lower) return i + 1;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Chat reply helper (same contract as leveling's)
+// ---------------------------------------------------------------------------
+
+const YT_MSG_MAX = 200;
+
+function _sendLine(send, text) {
+  if (typeof send !== 'function') return;
+  const line = String(text).replace(/\s+/g, ' ').trim().slice(0, YT_MSG_MAX);
+  if (!line) return;
+  Promise.resolve()
+    .then(() => send(line))
+    .catch(e => log.error('[watch-streak] chat reply error:', e.message));
+}
+
+function _replyFnFor(msg) {
+  if (msg.platform === 'youtube') {
+    if (msg.videoId && typeof _chatReply.youtubeSession === 'function') {
+      return (text) => _chatReply.youtubeSession(msg.videoId, text);
+    }
+    return _chatReply.youtube;
+  }
+  return _chatReply.twitch;
+}
+
+// ---------------------------------------------------------------------------
 // processMessage
 // ---------------------------------------------------------------------------
 
@@ -250,6 +320,26 @@ async function processMessage(msg) {
 
   const today = _today();
   _startSession(today);
+
+  // ── !streak command (issue #34) — own streak + leaderboard spot ───────────
+  // Answered here, never credited as a streak day: commands aren't chat.
+  if (!msg.type && typeof msg.message === 'string' && CMD_STREAK.test(msg.message.trim())) {
+    const user    = String(msg.username ?? '').toLowerCase();
+    const ytRec   = _data[`youtube:${user}`];
+    const twRec   = _data[`twitch:${user}`];
+    const streaks = [];
+    if (ytRec?.streak > 0) streaks.push(`🔴 ${ytRec.streak} day(s)`);
+    if (twRec?.streak > 0) streaks.push(`🟣 ${twRec.streak} day(s)`);
+    if (streaks.length) {
+      const rank = _lbRankOf(user);
+      _sendLine(_replyFnFor(msg),
+        `🔥 ${msg.username} streak: ${streaks.join(' + ')} ` +
+        (rank ? `· #${rank} on the streak lb` : ''));
+    } else {
+      _sendLine(_replyFnFor(msg), `🔥 ${msg.username} has no streak yet — chat on a stream day to start one!`);
+    }
+    return { message: null };
+  }
 
   // ── Twitch watch-streak share (USERNOTICE viewermilestone) ───────────────
   // The viewer explicitly shared their streak count — trust it and write it
@@ -317,6 +407,12 @@ let _chatReply = { twitch: null, youtube: null };
 
 function onChatReady(chatReply) {
   _chatReply = chatReply;
+  // issue #34: !streak is implemented here (dynamic — the generic responder
+  // in add-commands leaves it alone). No platform restriction.
+  try {
+    const commandsList = require('../commands-list');
+    commandsList.registerCommand('!streak', 'Check your watch streak + streak leaderboard spot', { dynamic: true });
+  } catch { /* commands-list unavailable — the command still works in chat */ }
   log.info('[watch-streak] Chat reply handlers registered.');
 }
 
@@ -433,6 +529,36 @@ async function handleInteraction(interaction) {
 
 function init() {
   _load();
+
+  // ── YouTube rename migration (issue #35) ──────────────────────────────────
+  // Re-key "youtube:<old>" → "youtube:<new>" when a viewer renames their
+  // channel so the streak follows the person. Both rows → the longer streak
+  // wins (same person, same channel; the shorter row is stale history).
+  _registerYtIdentityMigration();
+}
+
+/** Idempotent: safe when init() runs twice (tests reload state files). */
+function _registerYtIdentityMigration() {
+  try {
+    const ytIdentity = require('../yt-identity');
+    ytIdentity.onRename((oldLower, newLower) => {
+      const oldKey = `youtube:${oldLower}`;
+      const newKey = `youtube:${newLower}`;
+      const oldRec = _data[oldKey];
+      const newRec = _data[newKey];
+      if (!oldRec) return;
+      if (newRec) {
+        const winner = (oldRec.streak ?? 0) >= (newRec.streak ?? 0) ? oldRec : newRec;
+        _data[newKey] = { ...newRec, ...winner };
+      } else {
+        _data[newKey] = oldRec;
+      }
+      delete _data[oldKey];
+      _creditedThisSession.delete(oldKey);
+      _save();
+      log.info(`[watch-streak] Streak row migrated on rename: ${oldKey} → ${newKey}`);
+    });
+  } catch { /* yt-identity unavailable — renames start fresh rows */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -447,4 +573,13 @@ module.exports = {
   processMessage,
   commands: [commandStreak, commandStreaks],
   handleInteraction,
+
+  // Test-only hooks (not part of the plugin contract).
+  _reloadForTest() { _load(); _startSession(_today()); return _data; },
+  _resetForTest() {
+    _data = {};
+    _sessionDate = null;
+    _creditedThisSession.clear();
+    try { fs.unlinkSync(DATA_PATH); } catch {}
+  },
 };

@@ -803,6 +803,27 @@ function init(context) {
   // Load persisted balances before anything else
   _loadPoints();
 
+  // ── YouTube rename migration (issue #35) ──────────────────────────────────
+  // Re-key a viewer's point balance when they rename their channel so the
+  // balance follows the person. Both rows → the higher balance wins (same
+  // person, same channel; the lower row is stale history).
+  try {
+    const ytIdentity = require('../yt-identity');
+    ytIdentity.onRename((oldLower, newLower) => {
+      const oldBal = _balances.get(oldLower);
+      const newBal = _balances.get(newLower);
+      if (oldBal == null) return;
+      if (newBal == null) {
+        _balances.set(newLower, oldBal);
+      } else {
+        _balances.set(newLower, Math.max(oldBal, newBal));
+      }
+      _balances.delete(oldLower);
+      _scheduleSave();
+      log.info(`[yt-points] Balance migrated on rename: ${oldLower} → ${newLower}`);
+    });
+  } catch { /* yt-identity unavailable — renames start fresh balances */ }
+
   // Capture twitch + queue from the documented init(context) interface.
   // Previously this plugin reached into '../../queue' directly and
   // reimplemented Helix token plumbing inline — both are now gone.
