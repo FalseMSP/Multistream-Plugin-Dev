@@ -138,14 +138,24 @@
   }
 
   function advance() {
-    if (slots.length < 2 && slots.length !== 1) return;
     if (slots.length === 0) return;
     // Leaving a group slot → that group's next member comes up NEXT lap.
     var leaving = slots[cursor];
     if (leaving && leaving.kind === 'group' && leaving.members && leaving.members.length) {
       memberIdx[leaving.group] = ((memberIdx[leaving.group] || 0) + 1) % leaving.members.length;
     }
-    if (slots.length < 2) { show(0); return; }  // single group slot: re-show next member
+    if (slots.length === 1) {
+      // Single-slot rotation (one group, or one visible message): still
+      // fade when the GROUP member changes; a lone single is static.
+      var changed = slotText(leaving) !== fitEl.textContent;
+      if (!changed) return;
+      el.classList.add('swap');
+      setTimeout(function () {
+        show(0);
+        el.classList.remove('swap');
+      }, 500);
+      return;
+    }
     el.classList.add('swap');
     setTimeout(function () {
       show(cursor + 1);
@@ -163,10 +173,15 @@
     var next  = Array.isArray(data.slots) ? data.slots : [];
     rotateMs  = Number(data.rotateMs) || 10000;
 
-    // Re-seed member cursors for groups that already have one saved
-    // (payload 'cursors' is server-side bookkeeping for restart resume;
-    // memberIdx stays purely local between SSE refreshes so a dashboard
-    // heartbeat doesn't reset the group round-robin mid-lap).
+    // Drop cursors of groups that no longer exist (ungrouped / renamed /
+    // merged) so stale names never resurface on a later re-tag.
+    var alive = {};
+    next.forEach(function (s) { if (s.kind === 'group') alive[s.group] = true; });
+    Object.keys(memberIdx).forEach(function (g) { if (!alive[g]) delete memberIdx[g]; });
+
+    // The member cursors live ONLY here in the browser between SSE
+    // refreshes — a dashboard heartbeat with an unchanged slot list must
+    // not reset the group round-robin mid-lap.
     var same = next.length === slots.length &&
                JSON.stringify(next) === JSON.stringify(slots);
 
