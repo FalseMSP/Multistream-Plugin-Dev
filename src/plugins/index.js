@@ -90,7 +90,7 @@ function loadPlugins() {
 }
 
 // ─── Runtime enable/disable (issue #39) ───────────────────────────────────────
-// The dashboard's plugin-map widget toggles plugins with one click. Disabled
+// The dashboard's fullscreen Plugin Map toggles plugins with one click. Disabled
 // plugins stay LOADED (their overlay sections / dashboard widgets / routes
 // persist) but are bypassed at every dispatch point: runPipeline,
 // handlePluginInteraction, and the plugin init/chat-ready passes. The state
@@ -454,4 +454,5 @@ module.exports = {
   runPipeline, setChatReply, getChatReply, getMessageOverlay,
   // Runtime enable/disable (issue #39)
   isPluginDisabled, setPluginEnabled, listPlugins,
+  applyPersistedConfig: () => require('./plugin-config').applyPersisted(),
 };

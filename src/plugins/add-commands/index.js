@@ -47,11 +47,18 @@ const RESERVED_TRIGGERS = new Set(['commands', 'help']);
  * reply to message after message. Also stops the bot from echoing its own
  * replies on YouTube (the bot's sent messages re-enter the read loop there).
  */
-const REGEX_COOLDOWN_MS = (() => {
+// Live knob (fullscreen Plugin Map): per-regex-command reply cooldown.
+const config = require('../plugin-config');
+let _regexCooldownMs = (() => {
   const v = parseInt(process.env.REGEX_CMD_COOLDOWN_MS ?? '', 10);
   if (!Number.isFinite(v)) return 5_000;
   return Math.min(600_000, Math.max(0, v));
 })();
+const REGEX_COOLDOWN_MS = () => _regexCooldownMs;
+config.register('add-commands', 'regexCooldownMs', {
+  label: 'Regex reply cooldown (ms)', type: 'number', min: 0, max: 600000, step: 1000, env: 'REGEX_CMD_COOLDOWN_MS',
+  get: () => _regexCooldownMs, set: v => { _regexCooldownMs = v; },
+});
 
 /** Per-regex-command timestamp of the last reply sent (pattern → ms). */
 const _regexCooldowns = new Map();
@@ -143,8 +150,8 @@ async function processMessage(msg) {
     if (_isOwnRecentReply(text)) return { message: msg };
 
     const lastSentAt = _regexCooldowns.get(entry.pattern) ?? 0;
-    if (now - lastSentAt < REGEX_COOLDOWN_MS) {
-      log.debug(`[commands] regex /${entry.pattern}/ on cooldown (${Math.ceil((REGEX_COOLDOWN_MS - (now - lastSentAt)) / 1000)}s left) — skipping reply`);
+    if (now - lastSentAt < REGEX_COOLDOWN_MS()) {
+      log.debug(`[commands] regex /${entry.pattern}/ on cooldown (${Math.ceil((REGEX_COOLDOWN_MS() - (now - lastSentAt)) / 1000)}s left) — skipping reply`);
       return { message: text.startsWith('!') ? null : msg };
     }
 
@@ -227,7 +234,7 @@ async function handleInteraction(interaction) {
       return interaction.editReply(
         `${isUpdate ? '✏️ Updated' : '✅ Added'} regex command **/${pattern}/** → ${response}\n` +
         `Matches any chat message against \`/${pattern}/i\` — no ! prefix needed. ` +
-        `Replies at most once every ${Math.round(REGEX_COOLDOWN_MS / 1000)}s per command.`
+        `Replies at most once every ${Math.round(REGEX_COOLDOWN_MS() / 1000)}s per command.`
       );
     }
 

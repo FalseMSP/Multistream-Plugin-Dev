@@ -169,6 +169,14 @@ async function handleRequest(req, res) {
     for (const [id, widget] of widgetRegistry._widgetsMap()) {
       res.write(`data: ${JSON.stringify({ type: 'widget', id, data: widget.data })}\n\n`);
     }
+    // Fullscreen Plugin Map (issue #39 follow-up): flush the graph too so a
+    // freshly connected client gets it without waiting for a toggle/knob
+    // change. Lazy require: plugin-map pulls dashboard modules at load, and
+    // routes is loaded by the dashboard — a top-level cycle would break init.
+    try {
+      const pm = require('../plugins/plugin-map');
+      res.write(`data: ${JSON.stringify({ type: 'plugin-map', data: pm._buildGraph() })}\n\n`);
+    } catch { /* plugin-map not loaded — no graph to flush */ }
     // Flush buffered log entries
     for (const entry of loggerTap.getLogBuffer()) {
       res.write(`data: ${JSON.stringify({ type: 'log', entry })}\n\n`);

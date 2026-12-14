@@ -146,7 +146,9 @@ function _buildMachine() {
     // plugin-integration tests (they drive the REAL clock end-to-end;
     // legacy 8s/14s waits made them slow and flaky on timer slippage).
     // Unset (production) keeps the exact legacy cadence.
-    timings: process.env.GACHA_FAST_TIMINGS === '1'
+    // Live knob (fullscreen Plugin Map): compressed choreography toggle.
+    // Read at machine construction; toggling applies to pulls after it.
+    timings: _fastTimings
       ? { revealMs: 800, idleMs: 1400, betweenMs: 150 }
       : undefined,
 
@@ -286,6 +288,17 @@ const PREMIUM_REDEEM_TITLES  = ['gacha premium pull', 'gacha premium'];
 // Chat message that displays an image") at or above the threshold trigger
 // the same premium pull the Power-up would.
 const { thresholdUsd: superchatThreshold } = require('../gacha-shared/powerup-price');
+
+// GACHA_FAST_TIMINGS knob (fullscreen Plugin Map): mutable mirror of the
+// env var — the machine reads it at construction, applyPersistedConfig()
+// runs before init so a persisted 'true' is honoured at boot.
+const config = require('../plugin-config');
+let _fastTimings = process.env.GACHA_FAST_TIMINGS === '1';
+config.register('gacha', 'fastTimings', {
+  label: 'Fast animation timings (test mode)', type: 'boolean', env: 'GACHA_FAST_TIMINGS',
+  get: () => _fastTimings, set: v => { _fastTimings = v; },
+  describe: () => _fastTimings ? '~10x compressed choreography' : 'legacy cadence',
+});
 
 // ─── Chat / redeem integration ────────────────────────────────────────────────
 

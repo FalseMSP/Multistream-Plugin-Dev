@@ -67,7 +67,13 @@ async function handleAction(req, res) {
   res.end(JSON.stringify(result ?? { ok: true }));
 }
 
+/** Introspection for tests: the live action-name → handler map. */
+function _handlers() {
+  return _actionHandlers;
+}
+
 module.exports = {
+  _handlers,
   registerAction,
   handleAction,
 };

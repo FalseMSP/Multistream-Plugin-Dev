@@ -1,114 +1,168 @@
 'use strict';
 
 /**
- * Plugin: plugin-map (issue #39)
+ * Plugin: plugin-map (issue #39 + fullscreen follow-up)
  * ─────────────────────────────────────────────────────────────────────────────
- * A dashboard widget that showcases all active plugins and how they interact:
- * a graphical pipeline of what module touches what, dynamic as plugins get
- * turned off/on, with one-click enable/disable right inside the menu (per
- * the issue's follow-up comment).
+ * A fullscreen, D3-force-directed relationship graph of every plugin, opened
+ * from a header button on the dashboard (NOT a widget anymore — the follow-up
+ * issue asked for a button that pulls it up fullscreen to mess around with).
  *
- * Data model (pushed over SSE on every change):
+ * What the graph shows (built from REAL wiring, dynamic as plugins toggle):
+ *   • Every plugin as a node, sized by its relationship count (degree) so
+ *     you can see at a glance how connected each thing is.
+ *   • Bundled edges: when two nodes are related in N ways (e.g. a plugin
+ *     owns 3 slash commands AND listens to queue redeems), that's ONE edge
+ *     whose thickness + count label = N, with the breakdown in its tooltip.
+ *   • Hovering a node highlights its edges; clicking opens the details
+ *     panel with the plugin's commands, editable config knobs (inner
+ *     variables, persisted to plugin-config.json) and the enable toggle.
+ *
+ * Data model (pushed over SSE 'plugin-map' events on every change):
  *   {
  *     plugins: [{ id, enabled, commands, hasProcessMessage, hasInteraction,
- *                 hasInit }],
- *     edges:   [{ from, to, label }],
+ *                 degree, relations: [{ label, count }] }],
+ *     edges:   [{ from, to, count, kinds: [{ label, count }] }],
+ *     knobs:   plugin-config.list() — every editable knob + current value
  *     updatedAt
  *   }
  *
- * The graph is built from REAL wiring, not a hand-drawn diagram:
- *   • queue.onMessage/onRedeem/onDonation listeners → which plugin ids
- *     subscribed (extracted from queue's listener registries)
- *   • plugins with processMessage → 'chat pipeline' nodes in load order
- *   • the discord plugin ↔ the core façade
- *   • yt-points → every plugin with onPointsReady (the points bridge)
- * Edges derived this way automatically appear/disappear as plugins are
- * disabled — disabled plugins stop registering handlers at dispatch time,
- * and the graph re-reads the live registry on every toggle.
+ * Edges are derived from live registries (queue listener ownership, command
+ * metadata, the points bridge, the Discord façade), so disabling a plugin
+ * makes its edges disappear and the graph rebroadcasts immediately.
  *
- * Toggling persists via src/plugins/index.js setPluginEnabled() (writes
- * plugins.json) and pushes a fresh graph immediately.
+ * Actions (dashboard POST /dashboard/action):
+ *   • set-plugin-enabled (unchanged from the widget era)
+ *   • set-plugin-config  → plugin-config.set() + rebroadcast
  */
 
-const fs    = require('fs');
-const path  = require('path');
-const log   = require('../../logger');
-const dashboard = require('../../dashboard');
-const { registerWidget, updateWidget } = require('../../dashboard/widget-registry');
+const log        = require('../../logger');
+const { broadcast } = require('../../dashboard/sse');
 const { registerAction } = require('../../dashboard/actions');
-const plugins   = require('../index');
-const queue     = require('../../queue');
-
-const WIDGET_ID = 'plugin-map';
+const plugins    = require('../index');
+const queue      = require('../../queue');
+const pluginCfg  = require('../plugin-config');
 
 // ── Graph construction ───────────────────────────────────────────────────────
 
 /**
- * Describe every plugin node + the real interaction edges.
+ * Describe every plugin node + bundled interaction edges. Parallel
+ * relationships between the same pair merge into one counted edge so the
+ * drawing answers "how many things relate these two?" per line.
  */
 function _buildGraph() {
-  const list = plugins.listPlugins();
-  const ids  = new Set(list.map(p => p.id));
+  const list  = plugins.listPlugins();
+  const nodes = new Set(list.map(p => p.id));
 
-  const nodes = list.map(p => ({
-    id:    p.id,
-    label: p.id,
-    enabled:        p.enabled,
-    commands:       p.commands,
-    hasProcessMessage: p.hasProcessMessage,
-    hasInteraction:    p.hasInteraction,
-  }));
+  // kind → list of { from, to, label } raw relations. The SAME pair can
+  // carry many relations; _bundle() merges them per pair.
+  const raw = [];
 
-  const edges = [];
-
-  // Core pipeline spine: chat enters the pipeline, each processMessage
-  // plugin transforms/consumes it in order.
+  // 1) Chat pipeline spine: every message walks the processMessage chain
+  //    in load order. chat→pipeline→p1→p2→… Each hop is a real data path.
   const pipeline = list.filter(p => p.hasProcessMessage);
-  edges.push({ from: 'chat', to: 'pipeline', label: 'every message' });
+  raw.push({ from: 'chat', to: 'pipeline', label: 'every message' });
   let prev = 'pipeline';
   for (const p of pipeline) {
-    edges.push({ from: prev, to: p.id, label: p.enabled ? '' : 'off' });
+    raw.push({ from: prev, to: p.id, label: 'message hop' });
     prev = p.id;
   }
 
-  // Queue listeners (redeems / donations) — real registrations.
-  for (const listenerId of _queueListenerOwners()) {
-    if (ids.has(listenerId)) {
-      edges.push({ from: 'queue', to: listenerId, label: 'onRedeem/onDonation' });
+  // 2) Queue listeners (redeems / donations / messages) — real registrations
+  //    pulled from queue.listHandlers() owner tags.
+  for (const owner of _queueListenerOwners()) {
+    if (owner === 'plugin-map') continue; // don't self-loop the registry peek
+    if (nodes.has(owner)) {
+      raw.push({ from: 'queue', to: owner, label: 'redeem/donation events' });
     }
   }
 
-  // Points bridge: yt-points hands itself to every onPointsReady plugin.
-  if (ids.has('yt-points')) {
+  // 3) Points bridge: yt-points hands its points snapshot to every plugin
+  //    that exports onPointsReady.
+  if (nodes.has('0yt-points')) {
     for (const p of list) {
-      if (p.id !== 'yt-points' && p.hasInit && _hasPointsReady(p.id)) {
-        edges.push({ from: 'yt-points', to: p.id, label: 'points' });
+      if (p.id !== '0yt-points' && p.hasInit && _hasPointsReady(p.id)) {
+        raw.push({ from: '0yt-points', to: p.id, label: 'points snapshot' });
       }
     }
   }
 
-  // Discord façade ↔ discord plugin (issue #36 shape).
-  if (ids.has('discord')) {
-    edges.push({ from: 'discord', to: 'discord-feed', label: 'embeds' });
-    edges.push({ from: 'pipeline', to: 'discord', label: 'mirror' });
+  // 4) Slash commands: each command-owning plugin feeds the dispatcher.
+  const cmdMeta = plugins.getPluginCommandsMeta();
+  const perOwner = new Map();
+  for (const m of cmdMeta) {
+    perOwner.set(m.pluginId, (perOwner.get(m.pluginId) ?? 0) + 1);
+  }
+  for (const [owner, n] of perOwner) {
+    if (owner === 'discord') continue;
+    raw.push({ from: owner, to: 'discord', label: `${n} slash command${n === 1 ? '' : 's'}` });
   }
 
-  // Slash commands: every command-owning plugin links to discord dispatch.
-  for (const p of list) {
-    if (p.commands > 0 && p.id !== 'discord') {
-      edges.push({ from: p.id, to: 'slash', label: '/' + p.commands });
-    }
-  }
-  if (edges.some(e => e.to === 'slash')) {
-    edges.push({ from: 'slash', to: 'discord', label: 'dispatch' });
+  // 5) Discord façade mirror (issue #36): the pipeline's final messages are
+  //    mirrored into the Discord feed.
+  if (nodes.has('discord')) {
+    raw.push({ from: 'pipeline', to: 'discord', label: 'chat mirror' });
   }
 
-  return { plugins: list, edges, updatedAt: Date.now() };
+  // Bundle per unordered pair (directed pairs kept distinct: chat→x ≠ x→chat).
+  const edges = _bundle(raw);
+
+  // Per-plugin degree (relationship count) + labelled relation list.
+  const degree = new Map(list.map(p => [p.id, 0]));
+  const rels   = new Map(list.map(p => [p.id, []]));
+  const bump = (id, label, n = 1) => {
+    if (!degree.has(id)) return;
+    degree.set(id, degree.get(id) + n);
+    const arr = rels.get(id);
+    const found = arr.find(r => r.label === label);
+    if (found) found.count += n; else arr.push({ label, count: n });
+  };
+  for (const e of edges) {
+    bump(e.from, `→ ${e.to}`, e.count);
+    if (e.to !== e.from) bump(e.to, `← ${e.from}`, e.count);
+  }
+
+  const pluginsOut = list.map(p => ({
+    ...p,
+    degree:     degree.get(p.id) ?? 0,
+    relations:  rels.get(p.id) ?? [],
+  }));
+
+  // Per-plugin slash commands for the details panel (name + description).
+  const commands = {};
+  for (const m of cmdMeta) {
+    (commands[m.pluginId] ??= []).push({ name: m.name, description: m.description ?? '' });
+  }
+
+  return {
+    plugins: pluginsOut,
+    edges,
+    knobs:  pluginCfg.list(),
+    commands,
+    updatedAt: Date.now(),
+  };
 }
 
-/** Which plugin ids currently hold queue.onRedeem/onDonation listeners —
- *  from queue.listHandlers() owner tags (plugins pass their id as the 2nd
- *  argument when registering; core callers have owner null). */
+/**
+ * Merge raw relations into bundled edges per ordered (from,to) pair.
+ * Each bundle: { from, to, count, kinds: [{ label, count }] } — count is the
+ * total number of ways these two nodes relate (the "how many things" number).
+ */
+function _bundle(raw) {
+  const map = new Map();
+  for (const r of raw) {
+    const k = `${r.from}\u0000${r.to}`;
+    if (!map.has(k)) map.set(k, { from: r.from, to: r.to, count: 0, kinds: [] });
+    const b = map.get(k);
+    b.count++;
+    const kind = b.kinds.find(kn => kn.label === r.label);
+    if (kind) kind.count++;
+    else b.kinds.push({ label: r.label, count: 1 });
+  }
+  return [...map.values()];
+}
+
+/** Which plugin ids currently hold queue listeners — from listHandlers()
+ *  owner tags (plugins pass their id when registering; core = null). */
 function _queueListenerOwners() {
   const owners = new Set();
   let reg;
@@ -124,29 +178,23 @@ function _queueListenerOwners() {
 /** Does the plugin module export onPointsReady? (module-level check) */
 function _hasPointsReady(id) {
   try {
-    const mod = require(path.join(__dirname, '..', id));
+    const mod = require(require('path').join(__dirname, '..', id));
     return typeof mod.onPointsReady === 'function';
   } catch { return false; }
 }
 
-// ── Widget + action ─────────────────────────────────────────────────────────
+// ── SSE push + actions ──────────────────────────────────────────────────────
 
 function _push() {
   try {
-    updateWidget(WIDGET_ID, _buildGraph());
+    broadcast({ type: 'plugin-map', data: _buildGraph() });
   } catch (err) {
-    log.error('[plugin-map] updateWidget failed:', err.message);
+    log.error('[plugin-map] broadcast failed:', err.message);
   }
 }
 
 function init() {
-  registerWidget(WIDGET_ID, {
-    title: 'Plugin Map',
-    order: 5,
-    render: _render.toString(),
-  });
-
-  // One-click toggle (issue #39 follow-up comment). Body: { pluginId, enabled }.
+  // One-click toggle (issue #39). Body: { pluginId, enabled }.
   registerAction('set-plugin-enabled', async (body) => {
     const { pluginId, enabled } = body ?? {};
     if (!pluginId) return { ok: false, error: 'Missing pluginId' };
@@ -156,100 +204,17 @@ function init() {
     return { ok: true, ...result };
   });
 
+  // Config-knob editor (fullscreen follow-up). Body: { pluginId, key, value }.
+  registerAction('set-plugin-config', async (body) => {
+    const { pluginId, key } = body ?? {};
+    if (!pluginId || !key) return { ok: false, error: 'Missing pluginId/key' };
+    const result = pluginCfg.set(pluginId, key, body.value);
+    _push(); // knob value in graph data + any live describe() text
+    return result;
+  });
+
   _push();
-  log.info('[plugin-map] Registered. Toggle plugins from the dashboard.');
-}
-
-// Client-side renderer (stringified into the dashboard page; the dashboard
-// invokes it as render(data, el, esc, { card, badge }) on initial load and
-// on every SSE 'widget' update for this id). Fully self-contained — no
-// outer-scope references. Draws the pipeline graph with per-plugin toggles.
-function _render(data, el, esc, { card, badge } = {}) {
-  function draw() {
-    if (!data) return;
-    const plugins = data.plugins ?? [];
-    const edges   = data.edges   ?? [];
-    const nodes   = new Map(plugins.map(p => [p.id, p]));
-
-    // Pipeline chain: follow pipeline→plugin edges in declared order.
-    const chain = [];
-    const seen  = new Set();
-    let cur = 'pipeline';
-    while (true) {
-      const next = edges.filter(e => e.from === cur).map(e => e.to)
-        .find(t => nodes.has(t) && !seen.has(t));
-      if (!next) break;
-      chain.push(next); seen.add(next); cur = next;
-    }
-    const pipelineIds = chain.filter(id => nodes.get(id).hasProcessMessage);
-    const otherIds    = plugins.map(p => p.id).filter(id => !pipelineIds.includes(id));
-
-    function pluginCard(p) {
-      const badges = [];
-      if (p.commands) badges.push('/' + p.commands);
-      if (p.hasInteraction) badges.push('⌨️');
-      const badgeHtml = badges.length
-        ? ' <span style="opacity:.55;font-size:10px">' + esc(badges.join(' ')) + '</span>' : '';
-      const toggle = p.enabled
-        ? '<button class="pm-toggle" data-plugin="' + esc(p.id) + '" data-enabled="1" ' +
-          'style="font-size:10px;padding:2px 8px;margin:2px 0;cursor:pointer;border:1px solid var(--border,#2a2b30);background:transparent;color:inherit;border-radius:4px">Disable</button>'
-        : '<button class="pm-toggle" data-plugin="' + esc(p.id) + '" data-enabled="0" ' +
-          'style="font-size:10px;padding:2px 8px;margin:2px 0;cursor:pointer;border:1px solid var(--border,#2a2b30);background:rgba(229,57,53,.12);color:#e53935;border-radius:4px">Enable</button>';
-      return '<div style="padding:3px 0;' + (p.enabled ? '' : 'opacity:.45;') + '">' +
-        esc(p.id) + badgeHtml + '<br>' + toggle + '</div>';
-    }
-
-    let html = '<div style="display:flex;gap:14px;font-size:12px;align-items:flex-start">';
-
-    // Sources
-    html += '<div style="display:flex;flex-direction:column;gap:8px;min-width:90px">' +
-      '<div style="padding:6px;border:1px dashed var(--border,#2a2b30);border-radius:6px">💬 chat</div>' +
-      '<div style="padding:6px;border:1px dashed var(--border,#2a2b30);border-radius:6px">🎁 queue</div></div>';
-
-    html += '<div style="color:var(--muted,#5a5a6a)">→</div>';
-
-    // Pipeline column (message-processing plugins, in wiring order)
-    html += '<div style="display:flex;flex-direction:column;gap:4px;min-width:150px">';
-    for (const id of pipelineIds) html += pluginCard(nodes.get(id));
-    if (!pipelineIds.length) html += '<div style="opacity:.4">no message plugins</div>';
-    html += '</div>';
-
-    html += '<div style="color:var(--muted,#5a5a6a)">→</div>';
-
-    // Sinks + non-pipeline plugins
-    html += '<div style="display:flex;flex-direction:column;gap:4px;min-width:150px">';
-    for (const id of otherIds) html += pluginCard(nodes.get(id));
-    html += '<div style="padding:3px 0;opacity:.75">📺 Discord feed</div>' +
-            '<div style="padding:3px 0;opacity:.75">⌨️ slash commands</div>';
-    html += '</div></div>';
-
-    el.innerHTML = html;
-    if (badge) badge.textContent = plugins.filter(p => p.enabled).length + '/' + plugins.length + ' on';
-    if (card) card.dataset.state = 'live';
-
-    // One-click toggles → POST /dashboard/action; SSE re-invokes this render
-    // with fresh data on success, so no manual DOM patching.
-    el.querySelectorAll('.pm-toggle').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = btn.getAttribute('data-plugin');
-        const enabled = btn.getAttribute('data-enabled') === '1';
-        btn.disabled = true;
-        try {
-          const resp = await fetch('/dashboard/action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'set-plugin-enabled', pluginId: id, enabled: !enabled }),
-          });
-          const result = await resp.json();
-          if (!result.ok) throw new Error(result.error || 'toggle failed');
-        } catch (e) {
-          btn.disabled = false;
-          console.error('[plugin-map] toggle failed:', e.message);
-        }
-      });
-    });
-  }
-  draw();
+  log.info('[plugin-map] Loaded — fullscreen map data streaming over SSE; header button opens it.');
 }
 
 module.exports = {

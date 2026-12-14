@@ -144,15 +144,32 @@ builder-accurate shim (`shim.js`) when the real package is missing —
 verified byte-identical `toJSON()` across every plugin command. Install
 discord.js and restart to bring embeds and slash commands back.
 
-### Plugin map + one-click toggles (issue #39)
+### Fullscreen plugin map, toggles + live config knobs (issue #39)
 
-The dashboard's **Plugin Map** widget shows every plugin and how it
-interacts with the rest — a live pipeline graph built from real wiring
-(queue listeners, message-pipeline order, the points bridge, slash-command
-ownership) — and every node carries an enable/disable button. Toggling
-persists to `src/plugins/plugins.json` and takes effect immediately:
-disabled plugins are bypassed by the message pipeline, slash-command
-dispatch and the metadata catalogs; re-enabling replays their init.
+The dashboard header has a **Plugin Map** button that pulls up a fullscreen
+D3-force-directed relationship graph of every plugin (a header button, not
+a widget — open it, mess around, close it). The graph is built from real
+wiring (queue listeners, message-pipeline order, the points bridge,
+slash-command ownership) and it shows *how many things* relate: node size
+scales with a plugin's relationship count, parallel relationships bundle
+into one edge whose width and ×N label count the ways, and hovering lists
+the breakdown. Drag to pan, wheel to zoom, type in the filter box to dim
+unrelated nodes. (If the D3 CDN is unreachable it falls back to a radial
+layout, so the map always works.)
+
+Clicking a node opens its details panel with:
+- the plugin's relationship list and slash commands;
+- an enable/disable toggle — persisted to `src/plugins/plugins.json`,
+  effective immediately (bypassed by the pipeline, command dispatch and
+  the metadata catalogs; re-enabling replays init);
+- **config knobs**: the plugin's inner variables (SFX volume/cooldown,
+  go-live ping cooldown/message, minecraft-link enabled, onscreen-text
+  rotation, regex-command cooldown, the filtered YouTube bot, gd-queue
+  active games, gacha fast timings, like-pulls, the SFX batch window, poll
+  result webhook). Editing one applies it live and persists to
+  `src/plugins/plugin-config.json`, which is re-applied at boot — the env
+  vars remain the first-boot defaults. Fresh graph data streams to every
+  open dashboard over SSE whenever a plugin toggles or a knob saves.
 
 ### Command discovery (issue #38)
 

@@ -14,13 +14,20 @@ const log = require('../../logger');
  * Only applies to platform === 'youtube'. Twitch messages are unaffected.
  */
 
-const SUPPRESSED = (process.env.YT_BOT_USERNAME ?? 'RedLifeBot').toLowerCase().replace(/^@/, '');
+// Live knob (fullscreen Plugin Map): which YouTube bot to suppress.
+const config = require('../plugin-config');
+let _suppressed = (process.env.YT_BOT_USERNAME ?? 'RedLifeBot').toLowerCase().replace(/^@/, '');
+const SUPPRESSED = () => _suppressed;
+config.register('yt-bot-filter', 'suppressedUsername', {
+  label: 'Suppressed bot username', type: 'string', env: 'YT_BOT_USERNAME',
+  get: () => _suppressed, set: v => { _suppressed = String(v).toLowerCase().replace(/^@/, ''); },
+});
 
 async function processMessage(msg) {
   if (msg.platform === 'youtube') {
-    log.debug(`[yt-bot-filter] username: ${JSON.stringify(msg.username)} suppressing: ${JSON.stringify(SUPPRESSED)}`);
+    log.debug(`[yt-bot-filter] username: ${JSON.stringify(msg.username)} suppressing: ${JSON.stringify(SUPPRESSED())}`);
   }
-  if (msg.platform === 'youtube' && msg.username.toLowerCase().replace(/^@/, '') === SUPPRESSED) {
+  if (msg.platform === 'youtube' && msg.username.toLowerCase().replace(/^@/, '') === SUPPRESSED()) {
     return null; // suppress entirely — no main feed, no side effects
   }
   return { message: msg };

@@ -1043,10 +1043,18 @@ function submitLevel({ username, platform, levelId, notes }) {
 const EXT_MAX_QUEUE_ITEMS = 30;
 
 /** Categories that light the panel up (case-insensitive). */
-const EXT_ACTIVE_GAMES = (process.env.GD_QUEUE_ACTIVE_GAMES || process.env.TWITCH_EXT_ACTIVE_GAMES || 'Geometry Dash')
+// Live knob (fullscreen Plugin Map): comma-separated games that light the
+// panel up. Stored as the raw string; parsed on every read.
+const config = require('../plugin-config');
+let _activeGamesRaw = (process.env.GD_QUEUE_ACTIVE_GAMES || process.env.TWITCH_EXT_ACTIVE_GAMES || 'Geometry Dash');
+const EXT_ACTIVE_GAMES = () => _activeGamesRaw
   .split(',')
   .map(s => s.trim().toLowerCase())
   .filter(Boolean);
+config.register('gd-queue', 'activeGames', {
+  label: 'Active games (comma-separated)', type: 'string', env: 'GD_QUEUE_ACTIVE_GAMES',
+  get: () => _activeGamesRaw, set: v => { _activeGamesRaw = String(v); },
+});
 
 /** Strip control characters, trim, cap length (mirrors the host's rules). */
 function _extSanitize(value, maxLen) {
@@ -1132,7 +1140,7 @@ function _extHandleLevelSubmit(viewer, payload) {
 twitchExt.registerFeed({
   id:      'gd-queue',
   title:   'GD Level Queue',
-  games:   EXT_ACTIVE_GAMES,
+  games:   EXT_ACTIVE_GAMES(),
   snapshot: _extSnapshot,
   actions: {
     'level-submit': _extHandleLevelSubmit,

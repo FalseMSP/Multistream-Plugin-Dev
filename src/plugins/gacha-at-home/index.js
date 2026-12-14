@@ -77,6 +77,18 @@ const SETTINGS_FILE = path.resolve(__dirname, 'settings.json');
 
 let _likePullsEnabled = false; // issue #32: removed by default
 
+// Live knob (fullscreen Plugin Map): the same flag /likepulls flips, now
+// also editable straight from the map. The knob's setter routes through
+// _saveLikeSetting() so settings.json and plugin-config.json stay in sync;
+// settings.json remains authoritative on boot (it loads below).
+const config = require('../plugin-config');
+config.register('gacha-at-home', 'likePullsEnabled', {
+  label: 'Like-triggered pulls', type: 'boolean', env: null,
+  get: () => _likePullsEnabled,
+  set: v => { _likePullsEnabled = v; _saveLikeSetting(); },
+  describe: () => _likePullsEnabled ? 'likes trigger free anonymous pulls' : 'likes ignored',
+});
+
 function _loadLikeSetting() {
   try {
     const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));

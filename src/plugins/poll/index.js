@@ -36,7 +36,16 @@ const overlay = require('../../overlay-server');
 
 // ── Env / config ──────────────────────────────────────────────────────────
 
-const CHAT_WEBHOOK_URL = process.env.DISCORD_CHAT_WEBHOOK_URL ?? '';
+// Live knob (fullscreen Plugin Map): result-embed webhook URL, editable +
+// persisted. An empty string disables embeds (the getter lazily rebuilds the
+// WebhookClient only when a poll ENDS, so changes apply to the next result).
+const config = require('../plugin-config');
+let _chatWebhookUrl = process.env.DISCORD_CHAT_WEBHOOK_URL ?? '';
+const CHAT_WEBHOOK_URL = () => _chatWebhookUrl;
+config.register('poll', 'resultWebhookUrl', {
+  label: 'Result embed webhook URL', type: 'string', env: 'DISCORD_CHAT_WEBHOOK_URL',
+  get: () => _chatWebhookUrl, set: v => { _chatWebhookUrl = String(v); _webhook = null; },
+});
 
 // ── Plugin context (set in init) ───────────────────────────────────────────
 
@@ -46,7 +55,7 @@ let _twitch = null;
 
 let _webhook = null;
 function _getWebhook() {
-  if (!_webhook && CHAT_WEBHOOK_URL) _webhook = new WebhookClient({ url: CHAT_WEBHOOK_URL });
+  if (!_webhook && CHAT_WEBHOOK_URL()) _webhook = new WebhookClient({ url: CHAT_WEBHOOK_URL() });
   return _webhook;
 }
 

@@ -80,6 +80,13 @@ const DEFAULT_KEYWORDS = (
 // ── State ─────────────────────────────────────────────────────────────────
 
 let _enabled     = (process.env.MINECRAFT_LINK_ENABLED ?? 'false').toLowerCase() !== 'false';
+// Live knob (fullscreen Plugin Map): mirror the _enabled flag into the
+// plugin-config registry so the map can show + toggle it persistently.
+const config = require('../plugin-config');
+config.register('minecraft-link', 'enabled', {
+  label: 'Keyword webhook enabled', type: 'boolean', env: 'MINECRAFT_LINK_ENABLED',
+  get: () => _enabled, set: v => { _enabled = v; },
+});
 /** @type {Set<string>} lowercase keyword strings */
 let _keywords    = new Set(DEFAULT_KEYWORDS);
 /** Fuzzy: matches keyword anywhere in message */

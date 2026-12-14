@@ -681,6 +681,61 @@ function buildDashboardPage() {
     font-size: 18px; cursor: pointer; padding: 2px 8px; line-height: 1;
   }
   .cmd-catalog-close:hover { color: var(--text); }
+
+  /* ── Fullscreen plugin map (issue #39 follow-up) ───────────────────────── */
+  .pmfs { position: fixed; inset: 0; z-index: 10000; display: none; background: rgba(0,0,0,0.72); backdrop-filter: blur(2px); }
+  .pmfs.open { display: block; }
+  .pmfs-inner { position: absolute; inset: 0; background: var(--surface); display: flex; flex-direction: column; }
+  .pmfs-head { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .pmfs-title { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); display: flex; align-items: baseline; gap: 10px; }
+  .pmfs-sub { font-size: 11px; color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; }
+  .pmfs-filter { margin-left: auto; width: 200px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 12px; padding: 6px 10px; outline: none; font-family: var(--mono); }
+  .pmfs-filter:focus { border-color: var(--accent); }
+  .pmfs-relayout, .pmfs-close { background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 4px; cursor: pointer; font-size: 12px; padding: 5px 10px; }
+  .pmfs-relayout:hover { color: var(--text); border-color: var(--muted); }
+  .pmfs-close { font-size: 16px; line-height: 1; padding: 2px 9px; }
+  .pmfs-close:hover { color: var(--text); }
+  .pmfs-body { flex: 1; display: flex; min-height: 0; }
+  .pmfs-canvas-wrap { flex: 1; position: relative; min-width: 0; overflow: hidden; }
+  .pmfs-svg { width: 100%; height: 100%; display: block; cursor: grab; }
+  .pmfs-svg:active { cursor: grabbing; }
+  .pmfs-node { cursor: pointer; }
+  .pmfs-node text { font-size: 10px; fill: var(--muted); font-family: var(--mono); pointer-events: none; text-anchor: middle; }
+  .pmfs-node circle { transition: stroke .15s; }
+  .pmfs-node.dim { opacity: .18; }
+  .pmfs-edge { stroke: var(--muted); stroke-opacity: .28; fill: none; transition: stroke-opacity .15s; }
+  .pmfs-edge.hot { stroke: var(--accent); stroke-opacity: .95; }
+  .pmfs-edge.dim { stroke-opacity: .05; }
+  .pmfs-edge-label { font-size: 9px; fill: var(--muted); font-family: var(--mono); opacity: .8; pointer-events: none; text-anchor: middle; }
+  .pmfs-legend { position: absolute; left: 14px; bottom: 10px; display: flex; gap: 14px; font-size: 10px; color: var(--muted); pointer-events: none; flex-wrap: wrap; }
+  .pmfs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .pmfs-dot-plugin { background: var(--accent); }
+  .pmfs-dot-core { background: var(--muted); }
+  .pmfs-dot-off { background: transparent; border: 1px solid var(--muted); }
+  .pmfs-tooltip { position: absolute; pointer-events: none; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: var(--text); max-width: 280px; display: none; z-index: 5; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+  .pmfs-details { width: 340px; border-left: 1px solid var(--border); overflow-y: auto; padding: 14px; flex-shrink: 0; }
+  .pmfs-details-empty { color: var(--muted); font-size: 12px; padding: 20px 8px; text-align: center; }
+  .pmfs-d-title { font-size: 14px; font-weight: 700; color: var(--text); font-family: var(--mono); display: flex; align-items: center; gap: 8px; }
+  .pmfs-d-meta { font-size: 11px; color: var(--muted); margin: 4px 0 10px; }
+  .pmfs-d-toggle { font-size: 11px; padding: 4px 12px; cursor: pointer; border-radius: 4px; border: 1px solid var(--border); background: transparent; color: inherit; }
+  .pmfs-d-toggle.off { background: rgba(229,57,53,.12); color: #e53935; }
+  .pmfs-d-sec { margin-top: 14px; }
+  .pmfs-d-sec-h { font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+  .pmfs-d-rel { font-size: 11px; color: var(--text); padding: 3px 0; display: flex; justify-content: space-between; gap: 8px; }
+  .pmfs-d-rel .pmfs-d-n { color: var(--accent); font-weight: 700; flex-shrink: 0; }
+  .pmfs-d-cmd { font-size: 11px; padding: 4px 0; border-bottom: 1px dashed var(--border); }
+  .pmfs-d-cmd b { font-family: var(--mono); color: var(--accent); }
+  .pmfs-d-cmd span { color: var(--muted); }
+  .pmfs-d-knob { padding: 8px 0; border-bottom: 1px dashed var(--border); }
+  .pmfs-d-knob label { display: block; font-size: 11px; color: var(--text); font-weight: 600; margin-bottom: 3px; }
+  .pmfs-d-knob .pmfs-d-knob-env { font-size: 10px; color: var(--muted); font-weight: 400; font-family: var(--mono); }
+  .pmfs-d-knob input, .pmfs-d-knob select { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 12px; padding: 5px 8px; outline: none; font-family: var(--mono); }
+  .pmfs-d-knob input:focus, .pmfs-d-knob select:focus { border-color: var(--accent); }
+  .pmfs-d-knob-desc { font-size: 10px; color: var(--muted); margin-top: 3px; }
+  .pmfs-d-knob-saved { font-size: 10px; color: #4caf50; margin-top: 3px; }
+  .pmfs-d-knob-err { font-size: 10px; color: #e53935; margin-top: 3px; }
+  @media (max-width: 900px) { .pmfs-details { width: 260px; } .pmfs-filter { width: 130px; } }
+  @media (max-width: 640px) { .pmfs-body { flex-direction: column; } .pmfs-details { width: auto; max-height: 45%; border-left: none; border-top: 1px solid var(--border); } }
   .cmd-catalog-filter {
     width: 220px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
     color: var(--text); font-size: 12px; padding: 6px 10px; outline: none;
@@ -794,6 +849,10 @@ function buildDashboardPage() {
         Reset
       </button>
     </div>
+    <button class="topbar-tiny-btn" id="plugin-map-btn" title="Fullscreen plugin relationship map (issue #39) — graph, commands, live config knobs">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="19" r="2.5"/><path d="M7 7.2 11 17"/><path d="M17 7.2 13 17"/><path d="M7.5 6h9"/></svg>
+      Plugin Map
+    </button>
     <div class="widgets-menu-wrap" id="widgets-menu-wrap">
       <button class="widgets-menu-btn" id="widgets-menu-btn" title="Minimized widgets">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -898,6 +957,36 @@ function buildDashboardPage() {
   </div>
 </div>
 
+<!-- Fullscreen plugin map (issue #39 follow-up: header button, not a widget) -->
+<div class="pmfs" id="pmfs">
+  <div class="pmfs-inner">
+    <div class="pmfs-head">
+      <div class="pmfs-title">
+        Plugin Map
+        <span class="pmfs-sub" id="pmfs-sub">loading…</span>
+      </div>
+      <input class="pmfs-filter" id="pmfs-filter" placeholder="filter plugins…">
+      <button class="pmfs-relayout" id="pmfs-relayout" title="Re-run the force layout from scratch">Relayout</button>
+      <button class="pmfs-close" id="pmfs-close">×</button>
+    </div>
+    <div class="pmfs-body">
+      <div class="pmfs-canvas-wrap" id="pmfs-canvas-wrap">
+        <svg class="pmfs-svg" id="pmfs-svg"></svg>
+        <div class="pmfs-legend">
+          <span><i class="pmfs-dot pmfs-dot-plugin"></i> plugin</span>
+          <span><i class="pmfs-dot pmfs-dot-core"></i> core</span>
+          <span><i class="pmfs-dot pmfs-dot-off"></i> disabled</span>
+          <span>node size = relationship count · edge width = related ways</span>
+        </div>
+        <div class="pmfs-tooltip" id="pmfs-tooltip"></div>
+      </div>
+      <aside class="pmfs-details" id="pmfs-details">
+        <div class="pmfs-details-empty">Click a plugin node to inspect it.</div>
+      </aside>
+    </div>
+  </div>
+</div>
+
 <!-- Moderation modal -->
 <div class="mod-overlay" id="mod-overlay">
   <div class="mod-modal">
@@ -947,6 +1036,13 @@ function buildDashboardPage() {
   const WIDGETS     = ${_safeJsonLiteral(widgetMeta)};
   const initialData = ${_safeJsonLiteral(initialData)};
   const ALL_COMMANDS = ${_safeJsonLiteral(allCommandsMeta)};
+  // Per-plugin grouping for the fullscreen Plugin Map details panel.
+  const PM_COMMANDS = {};
+  for (const c of ALL_COMMANDS) {
+    if (!c.pluginId) continue;
+    (PM_COMMANDS[c.pluginId] ??= []).push({ name: c.name, description: c.description || '' });
+  }
+  window.__pmCommands = PM_COMMANDS;
   const CHAT_COMMANDS = ${_safeJsonLiteral(chatCommandsMeta)};
 
   // Compile render functions
@@ -2012,6 +2108,370 @@ ${collisionBrowserJs()}
   });
 
   // ── Console show/hide toggle ─────────────────────────────────────────────
+  // ── Fullscreen Plugin Map (issue #39 follow-up) ─────────────────────────
+  // Header button → fullscreen overlay. NOT a widget: the graph streams in
+  // over SSE ('plugin-map' events), the overlay renders it with D3 v7
+  // (loaded lazily from CDN; radial fallback if offline). Node size =
+  // relationship count; edge width/count = how many ways two nodes relate;
+  // clicking a node opens commands + editable config knobs (persisted to
+  // plugin-config.json server-side via the set-plugin-config action).
+  const pmfs         = document.getElementById('pmfs');
+  const pmfsSvg      = document.getElementById('pmfs-svg');
+  const pmfsSub      = document.getElementById('pmfs-sub');
+  const pmfsFilter   = document.getElementById('pmfs-filter');
+  const pmfsDetails  = document.getElementById('pmfs-details');
+  const pmfsTooltip  = document.getElementById('pmfs-tooltip');
+  const pmfsBtn      = document.getElementById('plugin-map-btn');
+  const PM_CORE_IDS  = new Set(['chat', 'pipeline', 'queue', 'discord']);
+
+  let pmGraph = null;        // latest SSE graph payload
+  let pmSim   = null;        // d3 force simulation
+  let pmD3    = null;        // loaded d3 namespace
+  let pmSelected = null;     // currently focused node id
+  let pmFilterText = '';
+
+  // Graph rendering is size-dependent: only run while the overlay is open.
+  function pmIsOpen() { return pmfs.classList.contains('open'); }
+
+  // Lazy-load D3 v7 from CDN once; resolve to null when unreachable so the
+  // radial fallback layout takes over. Promise cached — repeated opens and
+  // SSE refreshes reuse it.
+  let pmD3Promise = null;
+  function pmLoadD3() {
+    if (pmD3Promise) return pmD3Promise;
+    pmD3Promise = new Promise((resolve) => {
+      if (window.d3) return resolve(window.d3);
+      const t = setTimeout(() => resolve(null), 8000); // give up → fallback
+      const sc = document.createElement('script');
+      sc.src = 'https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js';
+      sc.onload = () => { clearTimeout(t); resolve(window.d3 || null); };
+      sc.onerror = () => { clearTimeout(t); resolve(null); };
+      document.head.appendChild(sc);
+    });
+    return pmD3Promise;
+  }
+
+  function pmOpen() {
+    pmfs.classList.add('open');
+    pmDraw();
+  }
+  function pmClose() {
+    pmfs.classList.remove('open');
+    pmStopSim();
+    pmfsTooltip.style.display = 'none';
+  }
+
+  function pmStopSim() {
+    if (pmSim) { pmSim.stop(); pmSim = null; }
+  }
+
+  // Nodes: plugins + the synthetic core ids actually referenced by edges.
+  function pmGraphModel() {
+    if (!pmGraph) return { nodes: [], links: [] };
+    const nodes = new Map();
+    for (const p of pmGraph.plugins) {
+      nodes.set(p.id, {
+        id: p.id, label: p.id, plugin: p,
+        degree: p.degree || 0, enabled: p.enabled, core: false,
+      });
+    }
+    const links = [];
+    for (const e of pmGraph.edges) {
+      for (const end of [e.from, e.to]) {
+        if (!nodes.has(end)) nodes.set(end, { id: end, label: end, degree: e.count, enabled: true, core: PM_CORE_IDS.has(end) });
+      }
+      links.push({ source: e.from, target: e.to, count: e.count, kinds: e.kinds });
+      // Degrees for synthetic nodes accumulate across their edges.
+      if (!PM_CORE_IDS.has(e.from) && !pmGraph.plugins.some(p => p.id === e.from)) {
+        const n = nodes.get(e.from); n.degree = (n.degree || 0);
+      }
+    }
+    return { nodes: [...nodes.values()], links };
+  }
+
+  // Draw the whole graph: positions restart each open/refresh, but that's
+  // fine — the overlay is a "pull it up, mess around, close it" surface.
+  function pmDraw() {
+    if (!pmIsOpen() || !pmGraph) return;
+    const { nodes, links } = pmGraphModel();
+    const w = pmfsSvg.clientWidth  || 800;
+    const h = pmfsSvg.clientHeight || 600;
+    if (!nodes.length) { pmfsSub.textContent = 'no plugins loaded'; return; }
+
+    pmLoadD3().then((d3) => {
+      if (!pmIsOpen()) return;
+      pmD3 = d3;
+      if (d3) pmDrawForce(nodes, links, w, h, d3);
+      else pmDrawRadial(nodes, links, w, h);
+    });
+  }
+
+  // Deterministic radial fallback (offline / CDN unreachable). Nodes sit on
+  // concentric rings by degree: high-degree core in the middle, leaves out.
+  function pmDrawRadial(nodes, links, w, h) {
+    pmStopSim();
+    const d3 = null; // pure SVG math below
+    const cx = w / 2, cy = h / 2;
+    const maxDeg = Math.max(1, ...nodes.map(n => n.degree));
+    nodes.sort((a, b) => b.degree - a.degree);
+    const R = Math.min(w, h) * 0.42;
+    nodes.forEach((n, i) => {
+      const ring = n.core ? 0.08 : (0.3 + 0.7 * (1 - n.degree / maxDeg));
+      const ang  = (i / nodes.length) * Math.PI * 2;
+      n.x = cx + Math.cos(ang) * R * (0.25 + ring);
+      n.y = cy + Math.sin(ang) * R * (0.25 + ring);
+    });
+    pmRender(nodes, links, w, h, false);
+    pmfsSub.textContent = 'radial fallback (D3 CDN unreachable) — ' +
+      pmGraph.plugins.filter(p => p.enabled).length + '/' + pmGraph.plugins.length + ' on';
+  }
+
+  // D3 force-directed layout: connected nodes pull together, everything
+  // repels slightly, edges straighten. Runs ~300 ticks then freezes so the
+  // graph stops consuming CPU when idle.
+  function pmDrawForce(nodes, links, w, h, d3) {
+    pmStopSim();
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const simLinks = links.map(l => ({ ...l, source: byId.get(l.source) ?? l.source, target: byId.get(l.target) ?? l.target }));
+    const maxDeg = Math.max(1, ...nodes.map(n => n.degree));
+    nodes.forEach((n, i) => {
+      n.x = w / 2 + (Math.sin(i * 2.4) * w * 0.3);
+      n.y = h / 2 + (Math.cos(i * 2.4) * h * 0.3);
+      n.r = n.core ? 10 + 6 * (n.degree / maxDeg) : 7 + 13 * (n.degree / maxDeg);
+    });
+    simLinks.forEach(l => { l.source = byId.get(typeof l.source === 'object' ? l.source.id : l.source); l.target = byId.get(typeof l.target === 'object' ? l.target.id : l.target); });
+
+    pmSim = d3.forceSimulation(nodes)
+      .force('link', d3.forceLink(simLinks).id(d => d.id).distance(l => 90 + 40 / Math.max(1, l.count) * 2).strength(0.35))
+      .force('charge', d3.forceManyBody().strength(-260))
+      .force('center', d3.forceCenter(w / 2, h / 2))
+      .force('collide', d3.forceCollide().radius(d => (d.r || 8) + 22))
+      .on('tick', () => pmRender(nodes, simLinks, w, h, true))
+      .on('end', () => {});
+    // Warm up then stop: keeps the layout live but cheap.
+    pmSim.stop();
+    for (let i = 0; i < 160; i++) pmSim.tick();
+    pmRender(nodes, simLinks, w, h, true);
+    pmSim.restart();
+    pmSim.on('tick.pm', () => { if (Date.now() - (pmSim._pmStart = pmSim._pmStart || Date.now()) > 4000) pmSim.stop(); });
+    pmfsSub.textContent = pmGraph.plugins.filter(p => p.enabled).length + '/' + pmGraph.plugins.length +
+      ' on · ' + pmGraph.edges.reduce((s, e) => s + e.count, 0) + ' relationships';
+  }
+
+  // Pure-SVG renderer shared by both layouts (d3 only computes positions).
+  function pmRender(nodes, links, w, h, live) {
+    const esc = (window.__pmEsc = window.__pmEsc || (s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;' }[c]))));
+    const svgNs = 'http://www.w3.org/2000/svg';
+    pmfsSvg.innerHTML = '';
+    const root = document.createElementNS(svgNs, 'g');
+    pmfsSvg.appendChild(root);
+
+    // Pan/zoom by drag + wheel on the svg background.
+    let vb = { x: 0, y: 0, k: 1 };
+    const applyView = () => root.setAttribute('transform', "translate(" + vb.x + "," + vb.y + ") scale(" + vb.k + ")");
+    let dragging = false, lastX = 0, lastY = 0;
+    pmfsSvg.onmousedown = (ev) => { if (ev.target === pmfsSvg) { dragging = true; lastX = ev.clientX; lastY = ev.clientY; } };
+    window.addEventListener('mouseup', () => { dragging = false; });
+    pmfsSvg.onmousemove = (ev) => { if (dragging) { vb.x += ev.clientX - lastX; vb.y += ev.clientY - lastY; lastX = ev.clientX; lastY = ev.clientY; applyView(); } };
+    pmfsSvg.onwheel = (ev) => { ev.preventDefault(); const f = ev.deltaY < 0 ? 1.15 : 0.87; vb.k = Math.max(0.25, Math.min(3, vb.k * f)); applyView(); };
+
+    const byId = new Map(nodes.map(n => [n.id, n]));
+
+    // Edges (bundled: width + count label scale with related-ways)
+    for (const l of links) {
+      const s = typeof l.source === 'object' ? l.source : byId.get(l.source);
+      const t = typeof l.target === 'object' ? l.target : byId.get(l.target);
+      if (!s || !t) continue;
+      const path = document.createElementNS(svgNs, 'line');
+      path.setAttribute('x1', s.x); path.setAttribute('y1', s.y);
+      path.setAttribute('x2', t.x); path.setAttribute('y2', t.y);
+      path.setAttribute('class', 'pmfs-edge');
+      path.setAttribute('stroke-width', Math.min(1 + (l.count || 1) * 0.9, 7));
+      const isHot = pmSelected && (l.source.id === pmSelected || l.target.id === pmSelected);
+      const isDim = pmSelected && !isHot;
+      if (isHot) path.classList.add('hot');
+      if (isDim) path.classList.add('dim');
+      path.addEventListener('mousemove', (ev) => {
+        pmfsTooltip.style.display = 'block';
+        pmfsTooltip.style.left = (ev.offsetX + 14) + 'px';
+        pmfsTooltip.style.top  = (ev.offsetY + 10) + 'px';
+        pmfsTooltip.innerHTML = '<b>' + esc(s.id) + ' → ' + esc(t.id) + '</b><br>' +
+          l.kinds.map(k => esc(k.count + '× ' + k.label)).join('<br>');
+      });
+      path.addEventListener('mouseleave', () => { pmfsTooltip.style.display = 'none'; });
+      root.appendChild(path);
+      if ((l.count || 1) > 1 && l.kinds && l.kinds.length) {
+        const tx = document.createElementNS(svgNs, 'text');
+        tx.setAttribute('x', (s.x + t.x) / 2); tx.setAttribute('y', (s.y + t.y) / 2 - 4);
+        tx.setAttribute('class', 'pmfs-edge-label');
+        tx.textContent = '×' + l.count;
+        root.appendChild(tx);
+      }
+    }
+
+    // Nodes (circle + label; size by degree)
+    for (const n of nodes) {
+      const g = document.createElementNS(svgNs, 'g');
+      g.setAttribute('class', 'pmfs-node');
+      g.setAttribute('transform', 'translate(' + n.x + ',' + n.y + ')');
+      // Dim rules: a node is dim when it's outside the selection highlight
+      // OR fails the filter. When a filter is ACTIVE it wins: matches stay
+      // bright even if not selected (a filtered view with a selection would
+      // otherwise dim everything).
+      const filterMatch = !pmFilterText || n.id.toLowerCase().includes(pmFilterText);
+      const inSpotlight = !pmSelected || n.id === pmSelected;
+      if (pmFilterText ? !filterMatch : !inSpotlight) g.classList.add('dim');
+
+      const c = document.createElementNS(svgNs, 'circle');
+      c.setAttribute('r', n.r || 8);
+      c.setAttribute('fill', n.core ? 'var(--muted)' : (n.enabled === false ? 'transparent' : 'var(--accent)'));
+      c.setAttribute('stroke', n.enabled === false ? 'var(--muted)' : 'var(--bg)');
+      c.setAttribute('stroke-width', '1.5');
+      if (n.core) { c.setAttribute('stroke', 'var(--border)'); c.setAttribute('fill', 'var(--bg)'); }
+      g.appendChild(c);
+
+      const tx = document.createElementNS(svgNs, 'text');
+      tx.setAttribute('y', (n.r || 8) + 11);
+      tx.textContent = n.id;
+      g.appendChild(tx);
+
+      g.addEventListener('mousemove', (ev) => {
+        const rels = n.plugin?.relations ?? [];
+        pmfsTooltip.style.display = 'block';
+        pmfsTooltip.style.left = (ev.offsetX + 14) + 'px';
+        pmfsTooltip.style.top  = (ev.offsetY + 10) + 'px';
+        pmfsTooltip.innerHTML = '<b>' + esc(n.id) + '</b>' +
+          (rels.length ? '<br>' + rels.slice(0, 6).map(r => esc(r.count + '× ' + r.label)).join('<br>') : '');
+      });
+      g.addEventListener('mouseleave', () => { pmfsTooltip.style.display = 'none'; });
+      g.addEventListener('click', (ev) => { ev.stopPropagation(); pmSelect(n.id); });
+      root.appendChild(g);
+    }
+  }
+
+  // Details panel for a plugin node: toggle, relations, commands, knobs.
+  function pmSelect(id) {
+    pmSelected = id;
+    const p = pmGraph?.plugins.find(x => x.id === id);
+    if (!p) { pmfsDetails.innerHTML = '<div class="pmfs-details-empty">Core node — click a plugin for details.</div>'; pmDraw(); return; }
+    const esc = window.__pmEsc;
+    const knobs = (pmGraph.knobs?.[id]) ?? [];
+    const cmds  = pmGraph.commands?.[id] ?? [];
+
+    let html = '<div class="pmfs-d-title">' + esc(p.id) +
+      '<button class="pmfs-d-toggle' + (p.enabled ? '' : ' off') + '" id="pmfs-d-toggle">' +
+      (p.enabled ? 'Disable' : 'Enable') + '</button></div>';
+    html += '<div class="pmfs-d-meta">' +
+      (p.commands ? '/' + p.commands + ' command' + (p.commands > 1 ? 's' : '') + ' · ' : '') +
+      (p.hasProcessMessage ? 'message pipeline · ' : '') +
+      (p.hasInteraction ? 'interactions · ' : '') +
+      p.degree + ' relationships · ' + (p.enabled ? 'enabled' : 'disabled') + '</div>';
+
+    if (p.relations?.length) {
+      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Relationships (' + p.degree + ')</div>';
+      for (const r of p.relations) {
+        html += '<div class="pmfs-d-rel"><span>' + esc(r.label) + '</span><span class="pmfs-d-n">' + r.count + '</span></div>';
+      }
+      html += '</div>';
+    }
+
+    if (cmds.length) {
+      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Commands</div>';
+      for (const c of cmds) {
+        html += '<div class="pmfs-d-cmd"><b>/' + esc(c.name) + '</b> <span>' + esc(c.description || '') + '</span></div>';
+      }
+      html += '</div>';
+    }
+
+    if (knobs.length) {
+      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Config knobs</div>';
+      for (const k of knobs) {
+        html += '<div class="pmfs-d-knob" data-key="' + esc(k.key) + '"><label>' + esc(k.label) +
+          (k.env ? ' <span class="pmfs-d-knob-env">env: ' + esc(k.env) + '</span>' : '') + '</label>';
+        if (k.type === 'boolean') {
+          html += '<select><option value="true"' + (k.value !== false ? ' selected' : '') + '>on</option><option value="false"' + (k.value === false ? ' selected' : '') + '>off</option></select>';
+        } else if (Array.isArray(k.options)) {
+          html += '<select>' + k.options.map(o => '<option' + (o === k.value ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>';
+        } else if (k.type === 'number') {
+          html += '<input type="number" value="' + esc(String(k.value)) + '"' +
+            (k.min !== undefined && k.min !== null ? ' min="' + k.min + '"' : '') +
+            (k.max !== undefined && k.max !== null ? ' max="' + k.max + '"' : '') +
+            (k.step ? ' step="' + k.step + '"' : '') + '>';
+        } else {
+          html += '<input type="text" value="' + esc(String(k.value ?? '')) + '">';
+        }
+        html += '<div class="pmfs-d-knob-desc" style="display:' + (k.describe ? 'block' : 'none') + '">' + esc(k.describe || '') + '</div>';
+        html += '<div class="pmfs-d-knob-msg"></div></div>';
+      }
+      html += '</div>';
+    } else {
+      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Config knobs</div><div class="pmfs-details-empty">No editable knobs.</div></div>';
+    }
+
+    pmfsDetails.innerHTML = html;
+    pmDraw(); // re-render graph with highlight
+
+    const tgl = document.getElementById('pmfs-d-toggle');
+    if (tgl) tgl.addEventListener('click', async () => {
+      tgl.disabled = true;
+      try {
+        const resp = await fetch('/dashboard/action', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set-plugin-enabled', pluginId: p.id, enabled: !p.enabled }),
+        });
+        const result = await resp.json();
+        if (!result.ok) throw new Error(result.error || 'toggle failed');
+      } catch (e) { console.error('[plugin-map] toggle failed:', e.message); tgl.disabled = false; }
+    });
+
+    // Knob editor: apply on change → set-plugin-config → SSE refreshes.
+    pmfsDetails.querySelectorAll('.pmfs-d-knob').forEach((box) => {
+      const key  = box.getAttribute('data-key');
+      const knob = knobs.find(k => k.key === key);
+      const msg  = box.querySelector('.pmfs-d-knob-msg');
+      const input = box.querySelector('input,select');
+      input.addEventListener('change', async () => {
+        let value = input.value;
+        if (knob.type === 'boolean') value = value === 'true';
+        else if (knob.type === 'number') value = Number(value);
+        msg.className = 'pmfs-d-knob-msg'; msg.textContent = 'saving…';
+        try {
+          const resp = await fetch('/dashboard/action', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'set-plugin-config', pluginId: p.id, key, value }),
+          });
+          const result = await resp.json();
+          if (!result.ok) throw new Error(result.error || 'save failed');
+          msg.className = 'pmfs-d-knob-msg pmfs-d-knob-saved'; msg.textContent = 'saved ✓ (persisted to plugin-config.json)';
+        } catch (e) {
+          msg.className = 'pmfs-d-knob-msg pmfs-d-knob-err'; msg.textContent = e.message;
+        }
+      });
+    });
+  }
+
+  if (pmfsBtn) pmfsBtn.addEventListener('click', pmOpen);
+  document.getElementById('pmfs-close').addEventListener('click', pmClose);
+  document.getElementById('pmfs-relayout').addEventListener('click', pmDraw);
+  pmfsFilter.addEventListener('input', () => {
+    pmFilterText = pmfsFilter.value.trim().toLowerCase();
+    pmDraw();
+  });
+  pmfs.addEventListener('click', (ev) => { if (ev.target === pmfs) pmClose(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && pmIsOpen()) { closeCatalog(); pmClose(); }
+  });
+
+  // SSE: fresh graph whenever a plugin toggles or a knob saves. The server
+  // broadcasts { type: 'plugin-map', data } — plugged in the SSE handler.
+  window.__pmOnGraph = (data) => {
+    pmGraph = data;
+    if (pmGraph && !pmGraph.commands) pmGraph.commands = window.__pmCommands || {};
+    if (pmIsOpen()) pmDraw();
+    // Keep the details panel in sync when the selected plugin changed state.
+    if (pmSelected && pmIsOpen()) pmSelect(pmSelected);
+  };
+
   const consoleToggleBtn = document.getElementById('console-toggle-btn');
   let consoleVisible = true;
 
@@ -2213,6 +2673,10 @@ ${collisionBrowserJs()}
           // a big serialize/parse/dedupe cost (and therefore visible delay)
           // to every single chat message on the dashboard.
           pushChatMessages(msg.platform, [msg.entry]);
+        } else if (msg.type === 'plugin-map') {
+          // Fullscreen Plugin Map graph (issue #39 follow-up): streamed on
+          // every toggle / knob save / map init.
+          if (window.__pmOnGraph) window.__pmOnGraph(msg.data);
         } else if (msg.type === 'widget') {
           invoke(msg.id, msg.data);
           // Feed events tab from stream-events widget

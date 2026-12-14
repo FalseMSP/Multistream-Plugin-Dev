@@ -1,6 +1,7 @@
-// Tests for issues #38 (user-friendly command system), #39 (plugin map +
-// one-click enable/disable) and #40 (super-chat threshold mirrors the
-// observed Twitch "Gacha Pull" Power-up bits price).
+// Tests for issues #38 (user-friendly command system), #39 (fullscreen
+// plugin map + one-click enable/disable + live config knobs) and #40
+// (super-chat threshold mirrors the observed Twitch "Gacha Pull" Power-up
+// bits price).
 // Run: node test/plugin-map-commands.test.js
 'use strict';
 const assert = require('assert');
@@ -92,7 +93,7 @@ test('unknown plugin id returns null (no silent lie)', () => {
   assert.strictEqual(pluginsMod.setPluginEnabled('does-not-exist', true), null);
 });
 
-test('plugin-map widget builds a graph from real wiring', () => {
+test('plugin-map graph: bundled counted edges + degrees from real wiring', () => {
   // init() the plugins so queue listeners really register with owner tags
   // (loadPlugins alone doesn't call init).
   pluginsMod.initPlugins({ discord: {}, queue });
@@ -107,18 +108,119 @@ test('plugin-map widget builds a graph from real wiring', () => {
     'queue→gacha edge from real listener ownership');
   // And the pipeline spine exists.
   assert.ok(graph.edges.some(e => e.from === 'chat'), 'chat source edge');
+
+  // ── follow-up: relationships are COUNTED, not just drawn ──
+  // Every edge carries count + kinds breakdown (the "how many things
+  // relate these two" number the follow-up asked to see graphically).
+  for (const e of graph.edges) {
+    assert.ok(typeof e.count === 'number' && e.count >= 1, 'edge count present');
+    assert.ok(Array.isArray(e.kinds) && e.kinds.length >= 1, 'edge kinds breakdown');
+    assert.strictEqual(e.kinds.reduce((s, k) => s + k.count, 0), e.count,
+      'kind counts sum to the bundled count');
+  }
+  // Every plugin node reports its relationship total (degree) and a
+  // labelled relation list summing to the same number.
+  for (const p of graph.plugins) {
+    assert.ok(typeof p.degree === 'number' && p.degree >= 0, 'degree present');
+    const relSum = (p.relations ?? []).reduce((s, r) => s + r.count, 0);
+    if (p.relations?.length) assert.strictEqual(relSum, p.degree,
+      `relations sum to degree for ${p.id}`);
+  }
+  // A plugin with commands must show them in the graph payload too (the
+  // details panel renders them from graph.commands).
+  assert.ok(graph.commands && typeof graph.commands === 'object', 'commands map present');
+  // premium-roll owns /pull — the map must list it under its plugin.
+  const prCmds = graph.commands['premium-roll'] ?? [];
+  assert.ok(Array.isArray(prCmds) && prCmds.some(c => c.name === 'pull'),
+    'premium-roll /pull listed in graph.commands');
+  // Knobs are embedded for the config editor.
+  assert.ok(graph.knobs && typeof graph.knobs === 'object', 'knobs map present');
 });
 
-test('plugin-map registers the dashboard toggle action + widget', () => {
+test('plugin-config registry: real knobs registered, editable, persisted', async () => {
+  // Use the suite's LIVE registry (loaded with the plugins) — no cache
+  // busting: busting plugin modules mid-suite creates two module instances
+  // and the action handlers would keep talking to the dead one.
+  const cfg = require(path.join(ROOT, 'src/plugins/plugin-config'));
+  const keys = cfg.keysFor('sfx');
+  assert.ok(keys.includes('masterVolume') && keys.includes('cooldownMs'),
+    'sfx registers masterVolume + cooldownMs: ' + keys.join(','));
+  assert.strictEqual(cfg.get('sfx', 'masterVolume'), 1.0, 'default from env');
+
+  // set() applies live + persists to plugin-config.json
+  let r = cfg.set('sfx', 'masterVolume', 0.5);
+  assert.ok(r.ok, 'set succeeds');
+  assert.strictEqual(cfg.get('sfx', 'masterVolume'), 0.5, 'live value applied');
+  const store = JSON.parse(fs.readFileSync(cfg.CONFIG_FILE, 'utf8'));
+  assert.strictEqual(store.sfx.masterVolume, 0.5, 'persisted to plugin-config.json');
+
+  // validation: min/max + unknown knob
+  assert.ok(!cfg.set('sfx', 'masterVolume', 5).ok, 'max enforced');
+  assert.ok(!cfg.set('sfx', 'nope', 1).ok, 'unknown knob rejected');
+
+  // applyPersisted() proves the file → setter round-trip WITHOUT touching
+  // the module cache (a real restart reloads everything anyway — here we
+  // simulate just the "boot re-applies the store" step on the live
+  // registry): persist a probe value, stomp the closure, re-apply from
+  // the file, and watch the persisted value win.
+  let probe = 'unset';
+  cfg.register('sfx', 'restartProbe', {
+    label: 'Restart probe', type: 'number',
+    get: () => probe, set: v => { probe = v; },
+  });
+  assert.ok(cfg.set('sfx', 'restartProbe', 7).ok, 'probe persisted');
+  probe = 'stomped'; // simulate the pre-apply boot state
+  const n = cfg.applyPersisted();
+  assert.ok(n >= 2, 'applyPersisted re-applies stored values');
+  assert.strictEqual(probe, 7, 'file value beats the in-memory stomp');
+  assert.strictEqual(cfg.get('sfx', 'masterVolume'), 0.5,
+    'masterVolume re-applied too');
+  cfg.set('sfx', 'masterVolume', 1.0); // restore default for later tests
+});
+
+test('set-plugin-config action applies + persists through the dashboard', async () => {
+  const actions = require(path.join(ROOT, 'src/dashboard/actions'));
+  const handlers = actions._handlers();
+  const handler = handlers.get('set-plugin-config');
+  assert.ok(typeof handler === 'function', 'action handler registered');
+
+  const r = await handler({ pluginId: 'sfx', key: 'masterVolume', value: 0.25 });
+  assert.ok(r.ok, 'action applies the value');
+  const cfg = require(path.join(ROOT, 'src/plugins/plugin-config'));
+  assert.strictEqual(cfg.get('sfx', 'masterVolume'), 0.25, 'live getter reflects it');
+  const bad = await handler({ pluginId: 'sfx', key: 'masterVolume', value: 99 });
+  assert.ok(!bad.ok, 'range validation flows through the action');
+  // NOTE: reset is intentionally NOT called here — the action test runs
+  // against the registry instance plugin-map's handlers captured at init,
+  // and the previous test's cleanup already removed the file. The restore
+  // section below performs the final file cleanup for the whole suite.
+});
+
+test('plugin-map: NO widget (moved to fullscreen), actions registered', () => {
   const pm = require(path.join(ROOT, 'src/plugins/plugin-map'));
-  const { registerAction } = require(path.join(ROOT, 'src/dashboard/actions'));
-  const reg = require(path.join(ROOT, 'src/dashboard/widget-registry'));
   pm.init();
-  assert.ok(reg._widgetsMap().has('plugin-map'), 'widget registered');
-  const widget = reg._widgetsMap().get('plugin-map');
-  assert.strictEqual(typeof widget.render, 'string', 'render serialized');
-  assert.ok(widget.render.includes('pm-toggle'), 'toggle UI in renderer');
-  assert.ok(widget.render.includes('set-plugin-enabled'), 'action name in renderer');
+  const reg = require(path.join(ROOT, 'src/dashboard/widget-registry'));
+  assert.ok(!reg._widgetsMap().has('plugin-map'),
+    'plugin-map is NOT a widget anymore — fullscreen overlay from a header button');
+
+  // The dashboard page carries the header button + fullscreen overlay.
+  const { buildDashboardPage } = require(path.join(ROOT, 'src/dashboard/views/dashboard-page'));
+  const html = buildDashboardPage();
+  assert.ok(html.includes('id="plugin-map-btn"'), 'header button present');
+  assert.ok(html.includes('id="pmfs"'), 'fullscreen overlay present');
+  assert.ok(html.includes('cdn.jsdelivr.net/npm/d3@7'), 'D3 v7 CDN loader');
+  assert.ok(html.includes('__pmOnGraph'), 'SSE graph hook');
+  assert.ok(html.includes('set-plugin-config'), 'config-knob action wired');
+  assert.ok(html.includes('set-plugin-enabled'), 'toggle action wired');
+
+  // Actions resolve through the registry the same way POST /dashboard/action
+  // dispatches them.
+  const actions = require(path.join(ROOT, 'src/dashboard/actions'));
+  const handlers = actions._handlers ? actions._handlers() : null;
+  if (handlers) {
+    assert.ok(handlers.has('set-plugin-enabled'), 'toggle action registered');
+    assert.ok(handlers.has('set-plugin-config'), 'config action registered');
+  }
 });
 
 test('toggle action flips a plugin live', async () => {
@@ -277,6 +379,7 @@ test('observed price survives a restart (powerup-price.json)', () => {
 });
 
 // ── restore ─────────────────────────────────────────────────────────────────
+require(path.join(ROOT, 'src/plugins/plugin-config'))._resetForTests();
 require(path.join(ROOT, 'src/plugins/gacha-shared/powerup-price'))._resetForTests();
 if (_backup !== null) fs.writeFileSync(PLUGINS_JSON, _backup);
 else fs.rmSync(PLUGINS_JSON, { force: true });

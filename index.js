@@ -65,6 +65,13 @@ async function main() {
   //    is installed. startDiscordBot() returns the façade immediately.
   const discord = await discordModule.startDiscordBot();
 
+  // 1b. Re-apply persisted config knobs (fullscreen Plugin Map follow-up).
+  //     Plugins register their editable knobs at module load (top-level
+  //     config.register(...) calls), so by now every knob exists — apply the
+  //     operator's saved values from plugin-config.json BEFORE init so
+  //     anything init() derives (timers, cooldowns, caches) sees them.
+  plugins.applyPersistedConfig();
+
   // 2b. Initialise plugins ONCE with the full runtime context. This is the
   //     only init pass — no duplicate "first init without queue" anymore,
   //     which previously caused the spurious "context.queue not available"

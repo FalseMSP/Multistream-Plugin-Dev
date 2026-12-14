@@ -34,9 +34,21 @@ const log = require('../../logger');
 
 const WEBHOOK_URL       = process.env.DISCORD_GOLIVE_WEBHOOK_URL  ?? '';
 const ROLE_ID            = process.env.DISCORD_STREAM_PING_ROLE_ID ?? '';
-const COOLDOWN_MS        = (parseFloat(process.env.GOLIVE_COOLDOWN_MINUTES ?? '10') || 10) * 60 * 1000;
-const MESSAGE_TEMPLATE   = process.env.GOLIVE_MESSAGE
+// Live knobs (fullscreen Plugin Map): cooldown + template editable in the
+// browser, persisted via plugin-config.json; env vars remain the defaults.
+const config = require('../plugin-config');
+let _cooldownMinutes = parseFloat(process.env.GOLIVE_COOLDOWN_MINUTES ?? '10') || 10;
+let _messageTemplate  = process.env.GOLIVE_MESSAGE
   ?? "<@&{role}> we're live on Twitch! {url}";
+config.register('go-live-notifier', 'cooldownMinutes', {
+  label: 'Ping cooldown (minutes)', type: 'number', min: 0, max: 720, step: 1, env: 'GOLIVE_COOLDOWN_MINUTES',
+  get: () => _cooldownMinutes, set: v => { _cooldownMinutes = v; },
+});
+config.register('go-live-notifier', 'messageTemplate', {
+  label: 'Ping message template', type: 'string', env: 'GOLIVE_MESSAGE',
+  get: () => _messageTemplate, set: v => { _messageTemplate = String(v); },
+  describe: () => 'placeholders: {role} {url}',
+});
 
 let _twitchChannelUrl = null;
 let _lastPingAt       = 0;
@@ -62,7 +74,7 @@ async function _announceGoLive() {
   }
 
   const now = Date.now();
-  if (now - _lastPingAt < COOLDOWN_MS) {
+  if (now - _lastPingAt < _cooldownMinutes * 60 * 1000) {
     log.info('[go-live-notifier] Suppressing duplicate go-live ping (cooldown active).');
     return;
   }
@@ -71,7 +83,7 @@ async function _announceGoLive() {
   const webhook = _getWebhookClient();
   if (!webhook) return;
 
-  const content = MESSAGE_TEMPLATE
+  const content = _messageTemplate
     .replace('{role}', ROLE_ID)
     .replace('{url}', _twitchChannelUrl ?? '');
 

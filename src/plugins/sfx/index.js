@@ -47,8 +47,22 @@ const SFX_MAP = {
   "yaoi":                  '/sfx/yaoi.mp3',
 };
 
-const MASTER_VOLUME  = parseFloat(process.env.SFX_VOLUME       ?? '1.0');
-const COOLDOWN_MS    = parseInt(process.env.SFX_COOLDOWN_MS     ?? '2000', 10);
+// Live-editable knobs (fullscreen Plugin Map follow-up): master volume and
+// the global cooldown used to be one-shot env consts — a change needed a
+// restart. They're now mutable + registered in plugin-config, with the env
+// var as the boot-time default.
+const config = require('../plugin-config');
+let _masterVolume = parseFloat(process.env.SFX_VOLUME       ?? '1.0');
+let _cooldownMs   = parseInt(process.env.SFX_COOLDOWN_MS     ?? '2000', 10);
+config.register('sfx', 'masterVolume', {
+  label: 'Master volume', type: 'number', min: 0, max: 2, step: 0.05, env: 'SFX_VOLUME',
+  get: () => _masterVolume, set: v => { _masterVolume = v; },
+  describe: () => `volume ${_masterVolume} · cooldown ${_cooldownMs}ms`,
+});
+config.register('sfx', 'cooldownMs', {
+  label: 'Global cooldown (ms)', type: 'number', min: 0, max: 600000, step: 500, env: 'SFX_COOLDOWN_MS',
+  get: () => _cooldownMs, set: v => { _cooldownMs = v; },
+});
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
@@ -215,7 +229,7 @@ function handleRedeem(rewardTitle, opts) {
   // all get dispatched and queue on the client side.
   if (!opts.fromGacha) {
     var now = Date.now();
-    if (now - _lastPlayedAt < COOLDOWN_MS) {
+    if (now - _lastPlayedAt < _cooldownMs) {
       log.info('[sfx] Cooldown active — skipping "' + rewardTitle + '"');
       return false;
     }
@@ -229,7 +243,7 @@ function handleRedeem(rewardTitle, opts) {
 
   updateSection('sfx', {
     url: url,
-    volume: MASTER_VOLUME,
+    volume: _masterVolume,
     seq: _seqCounter,
   });
 

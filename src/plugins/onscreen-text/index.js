@@ -51,11 +51,19 @@ const STATE_FILE   = path.resolve(__dirname, 'messages.json');
 
 // ── Config ──────────────────────────────────────────────────────────────────
 
-const ROTATE_MS = (() => {
-  const parsed = parseInt(process.env.ONSCREEN_TEXT_ROTATE_SECONDS ?? '', 10);
-  if (!Number.isFinite(parsed)) return 10_000;              // default 10 s
-  return Math.min(120, Math.max(3, parsed)) * 1000;        // clamp 3–120 s
-})();
+// Live knob (fullscreen Plugin Map): rotation period in seconds, editable
+// in the browser and persisted. Clamped exactly like the old env-only path
+// (3–120 s); env var stays the boot default. ROTATE_MS becomes a live
+// function so each rotation re-reads the current value.
+const config = require('../plugin-config');
+let _rotateSeconds = Math.min(120, Math.max(3,
+  parseInt(process.env.ONSCREEN_TEXT_ROTATE_SECONDS ?? '10', 10) || 10));
+const ROTATE_MS = () => _rotateSeconds * 1000;
+config.register('onscreen-text', 'rotateSeconds', {
+  label: 'Rotation period (s)', type: 'number', min: 3, max: 120, step: 1, env: 'ONSCREEN_TEXT_ROTATE_SECONDS',
+  get: () => _rotateSeconds, set: v => { _rotateSeconds = v; },
+  describe: () => _rotateSeconds + 's per message',
+});
 
 const MAX_MESSAGES  = 50;   // sanity cap — a rotation list, not a chat log
 const MAX_TEXT_LEN  = 300;   // one line of onscreen text, not an essay
@@ -192,7 +200,7 @@ function _payload() {
     })),
     slots,
     index:   _state.index,
-    rotateMs: ROTATE_MS,
+    rotateMs: ROTATE_MS(),
     count:   _state.messages.length,
     visibleCount,
     hiddenCount,
@@ -845,7 +853,7 @@ function _init() {
   _notify();
   log.info(
     `[onscreen-text] Loaded ${_state.messages.length} message(s), slot ${_state.index + 1} ` +
-    `— rotating every ${ROTATE_MS / 1000}s (obs: http://127.0.0.1:2999/onscreen-text)`
+    `— rotating every ${ROTATE_MS() / 1000}s (obs: http://127.0.0.1:2999/onscreen-text)`
   );
 }
 

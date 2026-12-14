@@ -114,10 +114,19 @@ const POINTS_FILE = path.join(__dirname, '.yt-points.json');
  * vine-boom would be its own chat line. 0 disables batching (not recommended).
  * Env: YT_SFX_BATCH_MS (clamped to 0–30000, default 6000).
  */
-const _rawBatchMs = parseInt(process.env.YT_SFX_BATCH_MS ?? '6000', 10);
-const SFX_BATCH_MS = Number.isFinite(_rawBatchMs) && _rawBatchMs >= 0
-  ? Math.min(_rawBatchMs, 30000)
-  : 6000;
+// Live knob (fullscreen Plugin Map): SFX redeem batch window, editable +
+// persisted. Clamped 0–30000 exactly like the env-only path; new batches
+// pick the value up (an in-flight timer keeps its original delay).
+const config = require('../plugin-config');
+let _sfxBatchMs = (() => {
+  const v = parseInt(process.env.YT_SFX_BATCH_MS ?? '6000', 10);
+  return Number.isFinite(v) && v >= 0 ? Math.min(v, 30000) : 6000;
+})();
+const SFX_BATCH_MS = () => _sfxBatchMs;
+config.register('0yt-points', 'sfxBatchMs', {
+  label: 'SFX redeem batch window (ms)', type: 'number', min: 0, max: 30000, step: 500, env: 'YT_SFX_BATCH_MS',
+  get: () => _sfxBatchMs, set: v => { _sfxBatchMs = Math.min(Math.max(v, 0), 30000); },
+});
 
 // ─── Plugin context (set in init) ────────────────────────────────────────────
 //
@@ -318,7 +327,7 @@ function _announceRedeem({ send, videoId, username, reward }) {
   if (typeof send !== 'function') return;
   const group = reward?.group ?? 'general';
 
-  if (group !== 'sfx' || SFX_BATCH_MS <= 0) {
+  if (group !== 'sfx' || SFX_BATCH_MS() <= 0) {
     _sendLine(send, _singleRedeemLine(username, reward));
     return;
   }
@@ -335,7 +344,7 @@ function _announceRedeem({ send, videoId, username, reward }) {
   if (batch.items.length >= 20) { _flushSfxBatch(batchKey); return; }
 
   if (!batch.timer) {
-    const t = setTimeout(() => _flushSfxBatch(batchKey), SFX_BATCH_MS);
+    const t = setTimeout(() => _flushSfxBatch(batchKey), SFX_BATCH_MS());
     if (typeof t.unref === 'function') t.unref(); // never hold the process open
     batch.timer = t;
   }
