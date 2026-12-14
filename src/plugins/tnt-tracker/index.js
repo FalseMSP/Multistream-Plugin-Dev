@@ -28,7 +28,7 @@
  */
 
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
-const { addRoute, updateSection, registerSection } = require('../../overlay-server');
+const { addRoute, updateSection, registerSection, registerOverlayPage } = require('../../overlay-server');
 const dashboard = require('../../dashboard');
 const log = require('../../logger');
 
@@ -201,6 +201,18 @@ addRoute('/tnt_placing', (_req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(TNT_PAGE_HTML);
 });
+// Issue #42 — declare the page for the dashboard's Overlays tab.
+// (/tnt_update is a game-data POST endpoint, NOT a browser source.)
+registerOverlayPage('/tnt_placing', {
+  title:       'TNT Placing',
+  description: 'TNT tracker — placement feed for the ViewersHateMe Minecraft mod.',
+  width:       600,
+  height:      400,
+  order:       32,
+  sectionId:   'tnt-tracker',
+  source:      'tnt-tracker',
+});
+
 
 // ─── Game link endpoint ───────────────────────────────────────────────────────
 

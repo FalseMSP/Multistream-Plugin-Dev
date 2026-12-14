@@ -2,7 +2,7 @@
 
 const log = require('../../logger');
 const { normaliseRedeemTitle, formatYtAmount } = require('../../queue'); // shared [YT]-strip + amount helpers (review W3)
-const { registerSection, updateSection, addRoute } = require('../../overlay-server');
+const { registerSection, updateSection, addRoute, registerOverlayPage } = require('../../overlay-server');
 const fs   = require('fs');
 const path = require('path');
 
@@ -94,6 +94,17 @@ addRoute('/event-feed', (req, res) => {
     res.writeHead(500); res.end('Event feed overlay not found');
   }
 });
+// Issue #42 — declare the page for the dashboard's Overlays tab.
+registerOverlayPage('/event-feed', {
+  title:       'Event Feed',
+  description: 'Follows, subs, bits, super chats, redeems — recent events fading in from the side.',
+  width:       500,
+  height:      800,
+  order:       10,
+  sectionId:   'event-feed',
+  source:      'event-feed',
+});
+
 
 // ─── Plugin hooks ─────────────────────────────────────────────────────────────
 

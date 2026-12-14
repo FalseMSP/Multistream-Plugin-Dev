@@ -31,6 +31,7 @@
 
 const log      = require('../../logger');
 const registry = require('../commands-list');
+const replacementFields = require('../../replacement-fields');
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 
 // ── Chat matching ─────────────────────────────────────────────────────────────
@@ -128,7 +129,11 @@ async function processMessage(msg) {
     if (entry && !RESERVED_TRIGGERS.has(trigger)) {
       const send = _replySender(msg);
       if (send) {
-        send(entry.response)
+        // Issue #44 — replacement fields: every canned response goes through
+        // applyFields so $viewcount / $game / $recentDono … resolve live at
+        // reply time. A response with no $fields is returned unchanged
+        // (fast path: applyFields short-circuits without a '$' present).
+        send(replacementFields.applyFields(entry.response))
           .catch(e => log.error(`[commands] chat reply error for !${trigger}:`, e.message));
       }
       return { message: null };
@@ -159,7 +164,9 @@ async function processMessage(msg) {
     if (send) {
       _regexCooldowns.set(entry.pattern, now);
       _recentRegexReplies.set(entry.response, now);
-      send(entry.response)
+      // Issue #44 — replacement fields apply to regex responses exactly like
+      // prefix responses (resolved at reply time, never at registration).
+      send(replacementFields.applyFields(entry.response))
         .catch(e => log.error(`[commands] chat reply error for /${entry.pattern}/:`, e.message));
     }
     // Suppress the trigger from the Discord mirror only when it was invoked

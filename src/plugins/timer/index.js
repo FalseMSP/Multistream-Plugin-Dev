@@ -53,6 +53,7 @@ const {
   registerSection,
   updateSection,
   addRoute,
+  registerOverlayPage,
   buildStandaloneSectionPage,
 } = require('../../overlay-server');
 
@@ -728,6 +729,17 @@ addRoute('/timer', (_req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(buildTimerOverlayHtml());
 });
+// Issue #42 — declare the page for the dashboard's Overlays tab.
+registerOverlayPage('/timer', {
+  title:       'Countdown Timer',
+  description: 'Countdown timer with start/pause/reset — big digits on a transparent page.',
+  width:       800,
+  height:      300,
+  order:       30,
+  sectionId:   'timer',
+  source:      'timer',
+});
+
 
 // ── Slow heartbeat re-broadcast ───────────────────────────────────────────
 //

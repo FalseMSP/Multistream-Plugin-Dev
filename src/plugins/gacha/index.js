@@ -3,7 +3,7 @@
 const log = require('../../logger');
 const { normaliseRedeemTitle } = require('../../queue'); // shared [YT]-strip helper (review W3)
 const commandsList = require('../commands-list');
-const { registerSection, updateSection, addRoute } = require('../../overlay-server');
+const { registerSection, updateSection, addRoute, registerOverlayPage } = require('../../overlay-server');
 const { createGachaMachine } = require('../gacha-shared/pull-machine');
 const fs   = require('fs');
 const path = require('path');
@@ -115,6 +115,18 @@ registerSection('gacha', {
         '</div>';
     }
   }).toString(),
+});
+
+// Issue #42 — declare the page for the dashboard's Overlays tab (top level,
+// so it registers even before init() runs — same as registerSection above).
+registerOverlayPage('/gacha', {
+  title:       'Gacha Pulls',
+  description: 'Animated gacha pull reveal — rolls on bits/sub/super-chat and channel-point redeems.',
+  width:       1920,
+  height:      1080,
+  order:       40,
+  sectionId:   'gacha',
+  source:      'gacha',
 });
 
 // ─── State helpers ────────────────────────────────────────────────────────────
@@ -427,6 +439,7 @@ function init(context) {
       res.writeHead(500); res.end('Gacha overlay not found');
     }
   });
+
 
   log.info('[gacha] Plugin loaded. Standard redeems:', STANDARD_REDEEM_TITLES.join(', '));
   log.info('[gacha] Premium redeems:', PREMIUM_REDEEM_TITLES.join(', '));

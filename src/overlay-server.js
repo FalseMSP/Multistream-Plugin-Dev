@@ -218,6 +218,86 @@ function updateSection(id, data) {
   _broadcast({ type: 'section', id, data });
 }
 
+// ── Overlay page registry (issue #42) ──────────────────────────────────────
+//
+// "create a tab to show all registered overlays — it would show all visual
+// what each overlay shows, and then clicking on any of them will bring up a
+// menu that includes the recommended specs (ie width x height) and a link."
+//
+// Standalone OBS browser-source PAGES (registered via addRoute + a page
+// builder, e.g. /sub-wheel, /onscreen-text, /gacha) are invisible to the
+// dashboard: nothing enumerates them. This registry makes a page
+// DISCOVERABLE: plugins that serve a standalone page declare it once with
+// registerOverlayPage() — route, what it shows, and the OBS-recommended
+// canvas size — and the dashboard's Overlays tab lists every entry with a
+// live preview, the specs and a copyable link.
+//
+// registerOverlayPage() is IDEMPOTENT by route: the sub-wheel plugin calls
+// it at init(), a hot-reload just overwrites. Entries are static metadata;
+// the dashboard page embeds them at build time and re-fetches them via
+// GET /overlay-pages (for the case where the dashboard tab is already open
+// when a plugin registers later).
+
+/**
+ * @type {Map<string, {
+ *   route: string, title: string, description: string,
+ *   width: number, height: number, order: number,
+ *   sectionId: string|null, source: string
+ * }>}
+ */
+const _overlayPages = new Map();
+
+/**
+ * Declare a standalone OBS browser-source page.
+ *
+ * @param {string} route      Path this page is served at, e.g. '/sub-wheel'
+ * @param {object} opts
+ *   title       — human name shown in the Overlays tab (required)
+ *   description — what the overlay shows, one short sentence (required)
+ *   width       — recommended OBS browser-source canvas width  (required)
+ *   height      — recommended OBS browser-source canvas height (required)
+ *   order       — sort weight in the tab, lower first (default 50)
+ *   sectionId   — the SSE section id the page listens to, when it has one;
+ *                 lets the tab show a live data badge (optional)
+ *   source      — plugin id that registered the page (auto-logged)
+ */
+function registerOverlayPage(route, opts) {
+  const r = String(route ?? '');
+  if (!r.startsWith('/') || r.includes('..')) {
+    log.warn(`[overlay] registerOverlayPage('${route}'): route must start with /`);
+    return null;
+  }
+  const o = opts ?? {};
+  if (!o.title || !o.description) {
+    log.warn(`[overlay] registerOverlayPage('${route}'): title and description are required`);
+    return null;
+  }
+  const width  = parseInt(o.width, 10);
+  const height = parseInt(o.height, 10);
+  if (!Number.isFinite(width) || width < 40 || !Number.isFinite(height) || height < 40) {
+    log.warn(`[overlay] registerOverlayPage('${route}'): width/height must be sane pixel numbers`);
+    return null;
+  }
+  _overlayPages.set(r, {
+    route:       r,
+    title:       String(o.title),
+    description: String(o.description),
+    width,
+    height,
+    order:       Number.isFinite(o.order) ? o.order : 50,
+    sectionId:    o.sectionId ?? null,
+    source:       o.source ?? 'unknown',
+  });
+  log.info(`[overlay] Overlay page registered: ${r} — ${o.title} (${width}×${height}, from ${o.source ?? 'unknown'})`);
+  return { ..._overlayPages.get(r) };
+}
+
+/** Every declared overlay page, sorted by (order, route) — the Overlays tab data. */
+function listOverlayPages() {
+  return [..._overlayPages.values()]
+    .sort((a, b) => (a.order - b.order) || a.route.localeCompare(b.route));
+}
+
 // ── SSE broadcast ─────────────────────────────────────────────────────────
 
 const _clients = new Set();
@@ -1258,6 +1338,8 @@ module.exports = {
   startOverlayServer,
   registerSection,
   updateSection,
+  registerOverlayPage,   // issue #42: standalone OBS page registry
+  listOverlayPages,      // issue #42
   broadcastEvent,
   updatePollOverlay,
   addRoute,

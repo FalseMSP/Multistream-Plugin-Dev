@@ -75,6 +75,7 @@ const {
   registerSection,
   updateSection,
   addRoute,
+  registerOverlayPage,
 } = require('../../overlay-server');
 
 // ── Persistence ────────────────────────────────────────────────────────────
@@ -1184,6 +1185,17 @@ addRoute('/stopwatch', (_req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(buildStopwatchOverlayHtml());
 });
+// Issue #42 — declare the page for the dashboard's Overlays tab.
+registerOverlayPage('/stopwatch', {
+  title:       'Stopwatch',
+  description: 'Big running stopwatch — starts/stops/resets from the dashboard widget.',
+  width:       800,
+  height:      300,
+  order:       31,
+  sectionId:   'stopwatch',
+  source:      'stopwatch',
+});
+
 
 // ── Slow heartbeat re-broadcast ───────────────────────────────────────────
 // Same rationale as the timer: the overlay and dashboard widget tick

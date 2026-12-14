@@ -207,3 +207,71 @@ Power-up and the next redemption moves the threshold — no restart needed
 (the price also persists across restarts). Until Twitch reports a price the
 documented 160-bit default applies, i.e. **$1.60**.
 
+### Live viewers, split by platform (issue #41)
+
+The Live Viewers widget now tracks **Twitch and YouTube independently**
+instead of only the combined number: the header shows one row per platform
+(purple = Twitch, red = YouTube) with the combined total beside it, the
+chart draws all three series (two platform lines over the combined area
+fill), the hover tooltip carries the per-sample split, and TW/YT peak
+chips join the summary row. Session samples grew from `[t, viewers, game]`
+to `[t, viewers, game, twitchViewers, ytViewers]` — old session files keep
+loading and simply render the combined view until new samples exist. CSV
+exports (current session + all sessions) carry the two new
+`twitch_viewers` / `yt_viewers` columns, empty for pre-#41 rows.
+
+### Overlays tab (issue #42)
+
+The dashboard header has an **Overlays** button (next to Plugin Map) that
+opens a fullscreen tab listing every registered OBS browser-source page —
+what the overlay is, a **live scaled-down preview** of the actual page, and
+its route. Clicking any card opens a menu with the **recommended OBS
+canvas size (width × height)**, a prefilled **link with one-click copy**,
+and an open-in-tab button. Plugins declare their pages with
+`overlay.registerOverlayPage(route, { title, description, width, height,
+… })`; all 14 shipped pages are declared (sub wheel, onscreen text, sub
+counter, both gachas, GD queue + now-playing, event feed, stopwatch,
+timer, TNT, and the three chat mirrors).
+
+### Command autofill from live chat (issue #43)
+
+Slash-command options that name a user (`user`, `username`, `target`,
+`viewer`, … — so `/ban`, `/vip`, `/unvip`, `/timeout`, `/xpshow`, …) now
+**autocomplete to people currently in chat**: the input shows a dropdown of
+everyone who sent a message in the last 10 minutes, filtered as you type,
+keyboard-navigable. The presence feed is one core-owned
+`queue.onMessage → chatters.noteChatter` wire (`src/chatters.js`), exposed
+to the browser via `GET /dashboard/chatters?q=`.
+
+### Replacement fields (issue #44)
+
+`$viewcount`, `$subs`, `$game`, `$recentDono` and `$recentSub` resolve
+live wherever the bot prints text: canned `!command` responses (prefix and
+regex both) and onscreen-text rotation messages. Fields are resolved at
+display/reply time, never stored expanded, and the onscreen-text Add box
+autocompletes them as you type `$`. **Plugins can register their own** via
+`replacementFields.registerField('$myfield', () => value)` — see
+`src/replacement-fields.js` (also the `$recentDono`/`$recentSub` data
+feed: `noteDonation`/`noteSub`, wired from the queue's donation stream in
+`index.js`).
+
+### Quieter Discord channel renames (issue #45)
+
+The sub-counter's voice-channel renames were hitting Discord's rate limit
+(~2 renames / 10 min / channel): the drift wobble plus real subs could
+legitimately fire three renames in a window. Renames now happen **at most
+once every 10 minutes per channel** (half the allowance — headroom instead
+of exactly-full), and a rename is skipped entirely when the formatted
+channel name wouldn't change, so wobbles refresh the overlay without
+touching Discord.
+
+### Sub wheel, top-down (issue #46)
+
+The sub wheel now scrolls **vertically, top-down** (names enter at the top
+and travel downward) instead of the horizontal marquee. The Twitch/YouTube
+emoji indicators are gone — the platform shows through the tier-1 name
+colour itself (purple / red), while t2 keeps red and t3 keeps the rainbow,
+now rebuilt from **fully saturated HSL stops** with a white glow so it
+reads vivid on stream instead of the old muted pastel gradient.
+
+

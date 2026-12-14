@@ -21,7 +21,7 @@
 
 const fs   = require('fs');
 const path = require('path');
-const { addRoute, registerSection, updateSection, broadcastEvent } = require('../../overlay-server');
+const { addRoute, registerSection, updateSection, broadcastEvent, registerOverlayPage } = require('../../overlay-server');
 const dashboard = require('../../dashboard');
 const bannedUsers = require('../../banned-users');
 const log   = require('../../logger');
@@ -727,6 +727,37 @@ addRoute('/twitch_chat', (_req, res) => {
 addRoute('/combined', (_req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(buildPage('combined'));
+});
+
+// Issue #42 — declare all three chat-mirror pages for the Overlays tab.
+// Same registration shape as every other overlay page; the three pages are
+// separate OBS sources so each can be sized/placed independently.
+registerOverlayPage('/yt_chat', {
+  title:       'Chat — YouTube',
+  description: 'YouTube live chat messages only, with emotes — one OBS source per platform.',
+  width:       400,
+  height:      860,
+  order:       60,
+  sectionId:   'chat-overlay-youtube',
+  source:      'zchat-overlay',
+});
+registerOverlayPage('/twitch_chat', {
+  title:       'Chat — Twitch',
+  description: 'Twitch chat messages only, with emotes and third-party emote parsing.',
+  width:       400,
+  height:      860,
+  order:       61,
+  sectionId:   'chat-overlay-twitch',
+  source:      'zchat-overlay',
+});
+registerOverlayPage('/combined', {
+  title:       'Chat — Combined',
+  description: 'Twitch + YouTube chat interleaved into one feed, with emotes.',
+  width:       400,
+  height:      860,
+  order:       62,
+  sectionId:   'chat-overlay-combined',
+  source:      'zchat-overlay',
 });
 
 // ─── Slash command: /overlay-levels ───────────────────────────────────────────

@@ -62,23 +62,38 @@ function pushUpdate() {
   }
 }
 
-function init() {
-  overlay.registerSection(SECTION_ID, {
-    title: 'Sub Wheel',
-    order: 56,
-    render: (function render() {}).toString(), // standalone page renders itself
-  });
+// Issue #42 — declare the page for the dashboard's Overlays tab. The
+// section + route register at module top level too (same model as
+// onscreen-text / sub-counter / stream-stats): the page is loadable the
+// moment the plugin file is required, independent of init timing.
+overlay.registerSection(SECTION_ID, {
+  title: 'Sub Wheel',
+  order: 56,
+  render: (function render() {}).toString(), // standalone page renders itself
+});
 
-  overlay.addRoute('/sub-wheel', (req, res) => {
-    try {
-      const html = fs.readFileSync(OVERLAY_HTML, 'utf8');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(html);
-    } catch (e) {
-      log.error('[sub-wheel] Could not read overlay.html:', e.message);
-      res.writeHead(500); res.end('Sub wheel overlay not found');
-    }
-  });
+overlay.addRoute('/sub-wheel', (req, res) => {
+  try {
+    const html = fs.readFileSync(OVERLAY_HTML, 'utf8');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  } catch (e) {
+    log.error('[sub-wheel] Could not read overlay.html:', e.message);
+    res.writeHead(500); res.end('Sub wheel overlay not found');
+  }
+});
+
+overlay.registerOverlayPage('/sub-wheel', {
+  title:       'Sub Wheel',
+  description: 'Every current sub & member scrolling top-down as a vertical wheel — platform colors, red t2, rainbow t3.',
+  width:       400,
+  height:      600,
+  order:       56,
+  sectionId:   SECTION_ID,
+  source:      'sub-wheel',
+});
+
+function init() {
 
   // Live updates: member-tiers notifies on every record/clear/rename
   // migration. The lazy require inside member-tiers' own onMembersChanged

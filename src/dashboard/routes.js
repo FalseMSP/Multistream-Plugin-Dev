@@ -193,6 +193,25 @@ async function handleRequest(req, res) {
     return true;
   }
 
+  // ── GET /dashboard/chatters (issue #43) ────────────────────────────────
+  // People currently in chat (chatted within the last 10 min), newest-first.
+  // The command panel's user-field datalist polls this ?q= endpoint as the
+  // operator types, so /ban, /vip, /timeout etc. autocomplete to live
+  // chat participants.
+  if (method === 'GET' && url === '/dashboard/chatters') {
+    const qs = req.url.split('?')[1] || '';
+    const q  = new URLSearchParams(qs).get('q') ?? '';
+    const chatters = require('../chatters');
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+    res.end(JSON.stringify({
+      ok:        true,
+      count:     chatters.count(),
+      usernames: chatters.forAutocomplete(q),
+      windowMs:  chatters.WINDOW_MS,
+    }));
+    return true;
+  }
+
   // ── POST /dashboard/command ───────────────────────────────────────────────
   if (method === 'POST' && url === '/dashboard/command') {
     await handleCommand(req, res);

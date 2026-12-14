@@ -69,7 +69,7 @@ const path = require('path');
 const { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits } = require('discord.js');
 const log = require('../../logger');
 const dashboardAuth = require('../../dashboard/auth');
-const { registerSection, updateSection, addRoute, buildStandaloneSectionPage } = require('../../overlay-server');
+const { registerSection, updateSection, addRoute, buildStandaloneSectionPage, registerOverlayPage } = require('../../overlay-server');
 const dashboard = require('../../dashboard');
 // Twitch extension host (EBS) — generic infrastructure (JWT auth, PubSub,
 // category gating). THIS plugin registers a feed into it; the host has no
@@ -956,6 +956,17 @@ addRoute('/gd-queue', (req, res) => {
   res.end(html);
 });
 
+// Issue #42 — declare both pages for the dashboard's Overlays tab.
+registerOverlayPage('/gd-queue', {
+  title:       'GD Level Queue',
+  description: 'The Geometry Dash level queue — submitted levels waiting to be played.',
+  width:       700,
+  height:      800,
+  order:       20,
+  sectionId:   'gd-queue',
+  source:      'gd-queue',
+});
+
 // Serves the "currently playing" overlay as PLAIN TEXT — a single line:
 //   LevelName - 12381024
 // styled like sub-counter's overlay (transparent bg, Inter, text-shadow).
@@ -974,6 +985,16 @@ addRoute('/gd-now-playing', (req, res) => {
     log.error('[gd-queue] Could not read overlay.html:', e.message);
     res.writeHead(500); res.end('GD now-playing overlay not found');
   }
+});
+
+registerOverlayPage('/gd-now-playing', {
+  title:       'GD Now Playing',
+  description: 'One line: the level currently being played (name + ID), transparent background.',
+  width:       1920,
+  height:      120,
+  order:       21,
+  sectionId:   'gd-now-playing',
+  source:      'gd-queue',
 });
 
 // ── Queue helpers ─────────────────────────────────────────────────────────

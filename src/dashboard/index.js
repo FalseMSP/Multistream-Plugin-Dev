@@ -97,6 +97,7 @@ const DASHBOARD_ROUTES = [
   '/dashboard/logout',
   '/dashboard/sse',
   '/dashboard/state',
+  '/dashboard/chatters',   // issue #43: live chat presence for autocomplete
   '/dashboard/moderate',
   '/dashboard/command',
   '/dashboard/action',

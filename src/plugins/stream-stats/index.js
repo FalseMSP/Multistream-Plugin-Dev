@@ -77,6 +77,11 @@ dashboard.registerWidget('stream-stats', {
     var samples = S.samples || [];
     var games   = S.games || [];
 
+    // Issue #41 — per-platform split. Old session files (pre-#41) have no
+    // split slots at all; "hasSplit" decides whether the platform rows /
+    // second chart line render or we stay on the combined-only display.
+    var hasSplit = samples.some(function (s) { return typeof s[3] === 'number' || typeof s[4] === 'number'; });
+
     if (cardEl) cardEl.dataset.state = live ? 'live' : 'frozen';
     badge.textContent  = live ? (S.viewers + ' watching') : 'frozen';
 
@@ -93,19 +98,51 @@ dashboard.registerWidget('stream-stats', {
       return h > 0 ? (h + 'h ' + m + 'm') : (m + 'm ' + (s % 60) + 's');
     }
 
-    // ── Header: big number (live) or ENDED summary (frozen) ────────────────
+    // ── Header (issue #41): platform rows instead of one big number ────────
+    // Twitch (purple) and YouTube (red) each get their own live count while
+    // live; while frozen the rows show the per-platform peaks. The combined
+    // total rides along at the right. Without split data (legacy sessions /
+    // Twitch-only setups with no YT module) the header falls back to the
+    // old single-number layout.
     var headHtml;
     if (live) {
-      headHtml =
-        '<div style="display:flex;align-items:baseline;gap:10px;padding:2px 0 8px">' +
-          '<span style="font-family:var(--mono);font-size:34px;font-weight:900;color:var(--accent);line-height:1">' +
-            fmtNum(S.viewers) +
-          '</span>' +
-          '<span style="color:var(--muted);font-size:11px">viewers now</span>' +
-          '<span style="margin-left:auto;display:flex;align-items:center;gap:5px;font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:0.08em;color:#22c55e">' +
-            '<span style="width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,0.3)"></span>LIVE' +
-          '</span>' +
-        '</div>';
+      if (hasSplit) {
+        var twNow = (typeof S.twitchViewers === 'number') ? S.twitchViewers : 0;
+        var ytNow = (typeof S.ytViewers === 'number') ? S.ytViewers : 0;
+        headHtml =
+          '<div style="display:flex;align-items:center;gap:10px;padding:2px 0 8px">' +
+            '<div style="display:flex;flex-direction:column;gap:2px;flex:1;min-width:0">' +
+              '<div style="display:flex;align-items:baseline;gap:6px">' +
+                '<span style="width:8px;height:8px;border-radius:50%;background:#9146FF;flex-shrink:0"></span>' +
+                '<span style="font-family:var(--mono);font-size:24px;font-weight:900;color:#b388ff;line-height:1">' + fmtNum(twNow) + '</span>' +
+                '<span style="color:var(--muted);font-size:10px">on Twitch</span>' +
+              '</div>' +
+              '<div style="display:flex;align-items:baseline;gap:6px">' +
+                '<span style="width:8px;height:8px;border-radius:50%;background:#FF0000;flex-shrink:0"></span>' +
+                '<span style="font-family:var(--mono);font-size:24px;font-weight:900;color:#ff6b6b;line-height:1">' + fmtNum(ytNow) + '</span>' +
+                '<span style="color:var(--muted);font-size:10px">on YouTube</span>' +
+              '</div>' +
+            '</div>' +
+            '<div style="text-align:right;flex-shrink:0">' +
+              '<div style="font-family:var(--mono);font-size:30px;font-weight:900;color:var(--accent);line-height:1">' + fmtNum(S.viewers) + '</div>' +
+              '<div style="color:var(--muted);font-size:10px">viewers total</div>' +
+            '</div>' +
+            '<span style="display:flex;align-items:center;gap:5px;font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:0.08em;color:#22c55e;flex-shrink:0">' +
+              '<span style="width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,0.3)"></span>LIVE' +
+            '</span>' +
+          '</div>';
+      } else {
+        headHtml =
+          '<div style="display:flex;align-items:baseline;gap:10px;padding:2px 0 8px">' +
+            '<span style="font-family:var(--mono);font-size:34px;font-weight:900;color:var(--accent);line-height:1">' +
+              fmtNum(S.viewers) +
+            '</span>' +
+            '<span style="color:var(--muted);font-size:11px">viewers now</span>' +
+            '<span style="margin-left:auto;display:flex;align-items:center;gap:5px;font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:0.08em;color:#22c55e">' +
+              '<span style="width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,0.3)"></span>LIVE' +
+            '</span>' +
+          '</div>';
+      }
     } else {
       headHtml =
         '<div style="display:flex;align-items:baseline;gap:10px;padding:2px 0 8px">' +
@@ -127,12 +164,20 @@ dashboard.registerWidget('stream-stats', {
         : '<div style="margin-bottom:8px"></div>');
 
     // ── Stat chips ─────────────────────────────────────────────────────────
+    // Issue #41: when per-platform peaks exist they get their own chips
+    // (TW peak / YT peak) next to the combined peak.
     var chips = [
       { label: live ? 'uptime' : 'duration', value: fmtDur(S.durationMs) },
       { label: 'peak',   value: fmtNum(S.peak) + (S.peakAt ? ' · ' + fmtClock(S.peakAt) : '') },
-      { label: 'avg',    value: fmtNum(S.avg) },
-      { label: 'points', value: fmtNum(S.count) },
     ];
+    if (hasSplit && typeof S.twitchPeak === 'number') {
+      chips.push({ label: 'TW peak', value: fmtNum(S.twitchPeak) });
+    }
+    if (hasSplit && typeof S.ytPeak === 'number') {
+      chips.push({ label: 'YT peak', value: fmtNum(S.ytPeak) });
+    }
+    chips.push({ label: 'avg',    value: fmtNum(S.avg) });
+    chips.push({ label: 'points', value: fmtNum(S.count) });
     var chipsHtml = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">' +
       chips.map(function(c) {
         return (
@@ -144,6 +189,10 @@ dashboard.registerWidget('stream-stats', {
       '</div>';
 
     // ── Viewer-over-time chart (pure SVG, no external libs) ────────────────
+    // Issue #41: when split data exists the chart draws TWO lines — Twitch
+    // (purple) and YouTube (red) — stacked over the combined area fill, so
+    // the platforms read independently. Without split data it stays the
+    // original single-line chart.
     var W = 600, H = 140, PAD = 10;
     var t0 = samples.length ? samples[0][0] : 0;
     var tN = samples.length ? samples[samples.length - 1][0] : 0;
@@ -161,12 +210,18 @@ dashboard.registerWidget('stream-stats', {
         'border:1px solid var(--border);border-radius:4px;margin-bottom:2px">no samples recorded</div>';
     } else {
       var pts = [];
+      var twPts = [];
+      var ytPts = [];
       var gameLines = '';
       var prevG = samples[0][2];
       for (var si = 0; si < samples.length; si++) {
         var smp = samples[si];
         var x = X(smp[0]).toFixed(2);
         pts.push(x + ',' + Y(smp[1]).toFixed(2));
+        if (hasSplit) {
+          twPts.push(x + ',' + Y(typeof smp[3] === 'number' ? smp[3] : 0).toFixed(2));
+          ytPts.push(x + ',' + Y(typeof smp[4] === 'number' ? smp[4] : 0).toFixed(2));
+        }
         if (si > 0 && smp[2] !== prevG) {
           gameLines +=
             '<line x1="' + x + '" y1="' + (PAD - 4) + '" x2="' + x + '" y2="' + (H - PAD) +
@@ -183,12 +238,24 @@ dashboard.registerWidget('stream-stats', {
         ? '<div style="position:absolute;left:' + (X(lastS[0]) / W * 100).toFixed(2) + '%;top:' + (Y(lastS[1]) / H * 100).toFixed(2) + '%;width:9px;height:9px;margin:-4.5px 0 0 -4.5px;border-radius:50%;background:var(--accent);border:2px solid #fff;box-shadow:0 0 0 2px rgba(229,57,53,0.35);pointer-events:none;z-index:3"></div>'
         : '';
 
+      // Issue #41 — per-platform polylines ride above the combined area.
+      // Same x-grid, so the three series are directly comparable.
+      var splitLines = '';
+      if (hasSplit) {
+        splitLines =
+            '<polyline points="' + twPts.join(' ') +
+              '" fill="none" stroke="#b388ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>' +
+            '<polyline points="' + ytPts.join(' ') +
+              '" fill="none" stroke="#ff6b6b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>';
+      }
+
       chartHtml =
         '<div id="vc-chart" style="position:relative;margin-bottom:2px">' +
           '<svg id="vc-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" ' +
                'style="width:100%;height:140px;display:block;background:var(--surface2);border:1px solid var(--border);border-radius:4px;cursor:crosshair">' +
             '<path d="' + areaPath + '" fill="var(--accent-lo)" stroke="none"/>' +
             gameLines +
+            splitLines +
             '<line x1="' + PAD + '" y1="' + Y(vmax / 2).toFixed(2) + '" x2="' + (W - PAD) + '" y2="' + Y(vmax / 2).toFixed(2) +
               '" stroke="var(--border)" stroke-width="1" stroke-dasharray="2 5" vector-effect="non-scaling-stroke"/>' +
             '<line x1="' + PAD + '" y1="' + (H - PAD) + '" x2="' + (W - PAD) + '" y2="' + (H - PAD) +
@@ -200,6 +267,11 @@ dashboard.registerWidget('stream-stats', {
           '</svg>' +
           liveDot +
           '<div id="vc-gdot" style="position:absolute;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:#fff;border:1px solid var(--accent);display:none;pointer-events:none;z-index:4"></div>' +
+          (hasSplit
+            ? '<span style="position:absolute;bottom:4px;right:6px;font-family:var(--mono);font-size:9px;color:var(--muted);pointer-events:none;background:var(--surface2);padding:1px 4px;border-radius:3px">' +
+                '<span style="color:#b388ff">▬</span> Twitch&nbsp;&nbsp;<span style="color:#ff6b6b">▬</span> YouTube&nbsp;&nbsp;<span style="color:var(--accent)">▬</span> total' +
+              '</span>'
+            : '') +
           '<span style="position:absolute;top:4px;left:6px;font-family:var(--mono);font-size:9px;color:var(--muted);pointer-events:none">' + fmtNum(vmax) + '</span>' +
           '<span style="position:absolute;top:50%;left:6px;transform:translateY(-50%);font-family:var(--mono);font-size:9px;color:var(--muted);pointer-events:none">' + fmtNum(Math.round(vmax / 2)) + '</span>' +
           '<div id="vc-tip" style="position:absolute;display:none;pointer-events:none;background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:3px 7px;font-family:var(--mono);font-size:10px;color:var(--text);white-space:nowrap;z-index:5"></div>' +
@@ -249,7 +321,12 @@ dashboard.registerWidget('stream-stats', {
         tip.style.display = 'block';
         tip.style.left = Math.max(4, Math.min(rect.width - 140, ev.clientX - rect.left + 12)) + 'px';
         tip.style.top  = Math.max(2, ev.clientY - rect.top - 30) + 'px';
-        tip.textContent = fmtClock(s2[0] * 1000) + '  ' + fmtNum(s2[1]) + '  ' + (games[s2[2]] || '?');
+        // Issue #41 — the tooltip carries the platform split when we have it.
+        tip.textContent = fmtClock(s2[0] * 1000) + '  ' + fmtNum(s2[1]) + '  ' + (games[s2[2]] || '?')
+          + (hasSplit
+              ? '  (TW ' + fmtNum(typeof s2[3] === 'number' ? s2[3] : 0)
+                + ' · YT ' + fmtNum(typeof s2[4] === 'number' ? s2[4] : 0) + ')'
+              : '');
       });
       svgEl.addEventListener('mouseleave', function() {
         guide.setAttribute('visibility', 'hidden');
@@ -275,12 +352,14 @@ dashboard.registerWidget('stream-stats', {
         s = String(s == null ? '' : s);
         return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
       }
-      var lines = ['time_iso,epoch_seconds,viewers,game'];
+      var lines = ['time_iso,epoch_seconds,viewers,twitch_viewers,yt_viewers,game'];
       for (var ci = 0; ci < samples.length; ci++) {
         lines.push(
           new Date(samples[ci][0] * 1000).toISOString() + ',' +
           samples[ci][0] + ',' +
           samples[ci][1] + ',' +
+          (typeof samples[ci][3] === 'number' ? samples[ci][3] : '') + ',' +
+          (typeof samples[ci][4] === 'number' ? samples[ci][4] : '') + ',' +
           csvEsc(games[samples[ci][2]] || '')
         );
       }
@@ -350,14 +429,22 @@ function _payload() {
       game:       lastSmp ? (session.games[lastSmp[2]] ?? null) : (session.gameName ?? null),
       title:      session.title ?? null,
       viewers:    snap.isLive && current ? snap.viewers : null,
+      // Issue #41 — per-platform split of the current poll (null offline).
+      twitchViewers: snap.isLive && current ? (snap.twitchViewers ?? 0) : null,
+      ytViewers:     snap.isLive && current ? (snap.ytViewers ?? 0) : null,
       startedAt:  session.startedAt ?? null,
       endedAt:    session.endedAt ?? null,
       peak:       stats.peak,
       peakAt:     stats.peakAt,
+      // Issue #41 — per-platform peaks (null when legacy samples carry no split).
+      twitchPeak: stats.twitchPeak ?? null,
+      ytPeak:     stats.ytPeak ?? null,
       avg:        stats.avg,
       count:      stats.count,
       durationMs: stats.durationMs,
-      samples:    session.samples.map(s => [s[0], s[1], s[2]]),
+      // 5-tuples [tSec, combined, gameIndex, twitchViewers, ytViewers];
+      // [3]/[4] undefined on pre-#41 session files.
+      samples:    session.samples.map(s => [s[0], s[1], s[2], s[3], s[4]]),
       games:      session.games.slice(),
     },
   };
@@ -382,13 +469,23 @@ async function _handleCsvAction() {
       const s = String(v ?? '');
       return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
-    const lines = ['session_start_iso,session_end_iso,time_iso,epoch_seconds,viewers,game'];
+    const lines = ['session_start_iso,session_end_iso,time_iso,epoch_seconds,viewers,twitch_viewers,yt_viewers,game'];
     let rows = 0;
     for (const s of sessions) {
       const startIso = s.startedAt ? new Date(s.startedAt).toISOString() : '';
       const endIso   = s.endedAt   ? new Date(s.endedAt).toISOString()   : '';
-      for (const [t, v, gi] of s.samples) {
-        lines.push([startIso, endIso, new Date(t * 1000).toISOString(), t, v, csvEsc(s.games?.[gi] ?? '')].join(','));
+      for (const smp of s.samples) {
+        // smp[3]/smp[4] missing on pre-#41 samples → empty CSV cells.
+        lines.push([
+          startIso,
+          endIso,
+          new Date(smp[0] * 1000).toISOString(),
+          smp[0],
+          smp[1],
+          typeof smp[3] === 'number' ? smp[3] : '',
+          typeof smp[4] === 'number' ? smp[4] : '',
+          csvEsc(s.games?.[smp[2]] ?? ''),
+        ].join(','));
         rows++;
       }
     }

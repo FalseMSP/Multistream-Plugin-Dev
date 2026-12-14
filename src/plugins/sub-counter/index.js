@@ -26,8 +26,13 @@
  * number rolls smoothly up/down through the intermediate counts.
  *
  * Discord rate-limits channel renames to ~2 per 10 minutes per channel.
- * Updates are debounced: rapid bursts are coalesced into a single rename,
- * and a minimum interval is enforced between API calls per channel.
+ * Issue #45 — renames now happen LESS often: the hard floor between API
+ * calls is a full 10 minutes (one rename per Discord rate window, never
+ * two, so the bot can no longer eat both slots of a window and 429 on the
+ * next one), and a rename is only issued when the displayed number has
+ * actually CHANGED by ≥1 since the last rename. Drift wobbles of ±9 keep
+ * refreshing the overlay/widget but no longer rename the channel each
+ * time — only every MIN_INTERVAL_MS, with the latest value.
  *
  * Uses the twitch and youtube modules' public APIs (getFollowerCount /
  * getSubscriberCount) via init(context) — no Helix or YouTube Data API
@@ -56,10 +61,14 @@ const FOLLOWER_CHANNEL_ID = '1503266381989281813';
 const YT_LABEL_PREFIX     = '📊 Subs: ';
 const TW_LABEL_PREFIX     = '👥 Followers: ';
 
-// Discord allows ~2 renames per 10 min. We enforce a 5-minute hard floor
-// between actual API calls, and debounce rapid bursts with a short window.
+// Issue #45: Discord allows ~2 renames per 10 min per channel, but hitting
+// exactly 2 every window left zero headroom — a drift wobble at the wrong
+// moment then a real sub/reconfirm fired the 3rd rename and Discord 429'd.
+// One rename per 10-minute window (half the allowance) keeps the channel
+// name fresh at a glance while making rate-limiting mathematically
+// impossible for a single counter. The debounce still coalesces bursts.
 const DEBOUNCE_MS     = 5_000;          // coalesce rapid events, then rename
-const MIN_INTERVAL_MS = 5 * 60 * 1000; // never rename more often than once per 5 min
+const MIN_INTERVAL_MS = 10 * 60 * 1000; // issue #45: one rename per Discord window
 
 // ── Fake-estimation drift (issue #31) ──────────────────────────────────────
 // The true YT sub count from the Data API is rounded to a significant figure
@@ -109,6 +118,7 @@ const _state = {
   [VOICE_CHANNEL_ID]: {
     count:        null,
     lastRenameAt: 0,
+    lastRenamedValue: null,   // issue #45: last count actually written to Discord
     debounceTimer: null,
     pendingCount:  null,
     formatName:   n => YT_LABEL_PREFIX + Number(n).toLocaleString('en-US'),
@@ -116,6 +126,7 @@ const _state = {
   [FOLLOWER_CHANNEL_ID]: {
     count:        null,
     lastRenameAt: 0,
+    lastRenamedValue: null,   // issue #45
     debounceTimer: null,
     pendingCount:  null,
     formatName:   n => TW_LABEL_PREFIX + Number(n).toLocaleString('en-US'),
@@ -272,11 +283,24 @@ overlay.addRoute('/sub-counter', (req, res) => {
   }
 });
 
+// Issue #42 — declare the page for the dashboard's Overlays tab.
+overlay.registerOverlayPage('/sub-counter', {
+  title:       'Sub Counter',
+  description: 'SocialBlade-style rolling tickers: YouTube subs (± drift estimate) and Twitch followers.',
+  width:       1200,
+  height:      200,
+  order:       50,
+  sectionId:   'sub-counter',
+  source:      'sub-counter',
+});
+
 
 
 /**
  * Rename a voice channel immediately, unless inside the rate-limit window —
  * in which case schedule a retry for when the cooldown expires.
+ * Issue #45 addition: skip entirely when the formatted name would not
+ * change (drift wobbles land here constantly; only a real delta renames).
  */
 async function _applyRename(channelId, count) {
   const s    = _state[channelId];
@@ -320,6 +344,7 @@ async function _applyRename(channelId, count) {
 
     await channel.setName(newName);
     s.lastRenameAt = Date.now();
+    s.lastRenamedValue = count;   // issue #45: remember what we wrote
     log.info(`[sub-counter] Channel ${channelId} renamed → "${newName}"`);
   } catch (err) {
     if (err.code === 50013) {
@@ -333,6 +358,9 @@ async function _applyRename(channelId, count) {
 /**
  * Debounce wrapper — gift sub / follow bursts fire many events quickly.
  * Waits DEBOUNCE_MS of quiet before issuing the rename.
+ * Issue #45: when the debounce fires but the value hasn't changed since the
+ * last ACTUAL rename, the API call is skipped — the wobble loop calls this
+ * every DRIFT_WOBBLE_MS, and only meaningful deltas reach Discord.
  */
 function _scheduleRename(channelId, count) {
   const s = _state[channelId];
@@ -344,6 +372,7 @@ function _scheduleRename(channelId, count) {
     s.debounceTimer = null;
     const n = s.pendingCount;
     s.pendingCount = null;
+    if (n === s.lastRenamedValue) return;   // issue #45: no visible change
     _applyRename(channelId, n).catch(err =>
       log.error(`[sub-counter] Rename error (${channelId}):`, err.message));
   }, DEBOUNCE_MS);
@@ -599,5 +628,6 @@ module.exports = {
   },
   _getDriftForTest() { return { ..._drift }; },
   _getDisplayedForTest() { return _state[VOICE_CHANNEL_ID].count; },
+  _getFollowersForTest() { return _state[FOLLOWER_CHANNEL_ID].count; },
   _setDisplayedForTest(n) { _state[VOICE_CHANNEL_ID].count = n; },
 };

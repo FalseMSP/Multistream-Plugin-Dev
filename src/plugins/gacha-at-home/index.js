@@ -3,7 +3,7 @@
 const log = require('../../logger');
 const { normaliseRedeemTitle } = require('../../queue'); // shared [YT]-strip helper (review W3)
 const commandsList = require('../commands-list');
-const { registerSection, updateSection, addRoute } = require('../../overlay-server');
+const { registerSection, updateSection, addRoute, registerOverlayPage } = require('../../overlay-server');
 const { createGachaMachine } = require('../gacha-shared/pull-machine');
 const fs   = require('fs');
 const path = require('path');
@@ -158,6 +158,17 @@ addRoute('/budgetgacha', (req, res) => {
     log.error('[budgetgacha] Could not read overlay.html:', e.message);
     res.writeHead(500); res.end('Gacha overlay not found');
   }
+});
+
+// Issue #42 — declare the page for the dashboard's Overlays tab.
+registerOverlayPage('/budgetgacha', {
+  title:       'Budget Gacha',
+  description: 'Community-budget gacha pulls — the chat-spend gacha with animated reveals.',
+  width:       1920,
+  height:      1080,
+  order:       41,
+  sectionId:   'budgetgacha',
+  source:      'gacha-at-home',
 });
 
 // ─── State helpers ────────────────────────────────────────────────────────────

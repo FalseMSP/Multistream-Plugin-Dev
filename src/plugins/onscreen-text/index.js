@@ -45,6 +45,7 @@ const path      = require('path');
 const log       = require('../../logger');
 const dashboard = require('../../dashboard');
 const overlay   = require('../../overlay-server');
+const replacementFields = require('../../replacement-fields'); // issue #44
 
 const OVERLAY_HTML = path.resolve(__dirname, 'overlay.html');
 const STATE_FILE   = path.resolve(__dirname, 'messages.json');
@@ -204,6 +205,26 @@ function _payload() {
     count:   _state.messages.length,
     visibleCount,
     hiddenCount,
+    // Issue #44 — replacement-field support:
+    //   fields:          the full registry (name + description) so the
+    //                    dashboard's Add input can autocomplete $fields
+    //   resolved:        per-SLOT resolved text (overlay page consumes;
+    //                    group slots carry member-aligned arrays)
+    //   resolvedPreview: per-LIST-INDEX resolved text (dashboard rows use;
+    //                    index-aligned with `messages`, hidden included so
+    //                    unhiding shows the right preview)
+    // The raw text stays authoritative in messages/slots; editing,
+    // grouping and persistence all keep the $fields unexpanded.
+    fields:   replacementFields.listFields(),
+    resolved: (function () {
+      const out = [];
+      for (const s of slots) {
+        if (s.kind === 'single') out.push(replacementFields.applyFields(s.text));
+        else out.push(s.members.map(m => replacementFields.applyFields(m.text)));
+      }
+      return out;
+    })(),
+    resolvedPreview: _state.messages.map(e => replacementFields.applyFields(e.text)),
   };
 }
 
@@ -533,6 +554,10 @@ dashboard.registerWidget('onscreen-text', {
         '.dnd-after{box-shadow:inset 0 -2px 0 0 var(--accent)}' +
         '.dnd-group{outline:2px dashed var(--accent);outline-offset:1px}' +
         '.os-hint{font-size:10px;color:var(--muted)}' +
+        '.os-preview{font-size:10px;color:var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}' +
+        '.os-fieldac{position:absolute;z-index:50;background:var(--bg);border:1px solid var(--accent);border-radius:4px;max-height:140px;overflow-y:auto;font-family:var(--mono);font-size:10px;box-shadow:0 4px 14px rgba(0,0,0,0.5)}' +
+        '.os-fieldac div{padding:3px 8px;cursor:pointer;white-space:nowrap}' +
+        '.os-fieldac div:hover,.os-fieldac div.active{background:var(--accent);color:#fff}' +
       '</style>' +
       '<div style="display:flex;flex-direction:column;gap:8px">' +
         '<div style="font-size:11px;color:var(--muted)">Rotating every ' +
@@ -543,9 +568,18 @@ dashboard.registerWidget('onscreen-text', {
     function rowHtml(i) {
       var m = list[i] || {};
       var hid = !!m.hidden;
+      // Issue #44 — resolved preview: the $field-expanded form of the text
+      // as it will actually appear on the overlay, under the raw text.
+      var prev = (data.resolvedPreview && data.resolvedPreview[i]) || '';
+      var prevHtml = (prev && prev !== m.text)
+        ? '<div class="os-preview" title="what the overlay shows right now">↳ ' + esc(prev) + '</div>'
+        : '';
       return '<div class="os-row" draggable="true" data-row="' + i + '" style="' + (hid ? 'opacity:.45;' : '') + '">' +
           '<span class="os-num">' + String(i + 1) + '</span>' +
-          '<span class="os-text" style="' + (hid ? 'text-decoration:line-through;' : '') + '">' + esc(m.text) + '</span>' +
+          '<span class="os-text" style="flex-direction:column;align-items:flex-start;gap:2px' + (hid ? ';text-decoration:line-through;' : '') + '">' +
+            '<span style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(m.text) + '</span>' +
+            prevHtml +
+          '</span>' +
           '<button class="os-btn" data-hide="' + i + '" title="' + (hid ? 'Unhide' : 'Hide') + '">' + (hid ? '👁' : '🚫') + '</button>' +
           '<button class="os-btn os-x" data-remove="' + i + '" title="Remove">✕</button>' +
         '</div>';
@@ -578,14 +612,15 @@ dashboard.registerWidget('onscreen-text', {
 
     // ── Add form ────────────────────────────────────────────────────────
     html +=
-      '<div style="display:flex;gap:6px;padding-top:4px">' +
-        '<input id="onscreen-text-input" type="text" maxlength="300" placeholder="New onscreen message…" ' +
+      '<div style="display:flex;gap:6px;padding-top:4px;position:relative">' +
+        '<input id="onscreen-text-input" type="text" maxlength="300" placeholder="New onscreen message… type $ for fields" ' +
           'style="flex:1;min-width:0;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font-size:12px">' +
         '<input id="onscreen-text-group-input" type="text" maxlength="40" placeholder="Group (optional)" ' +
           'style="width:90px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font-size:12px">' +
         '<button id="onscreen-text-add-btn" style="padding:6px 10px;border:none;border-radius:4px;background:var(--accent);color:var(--bg);cursor:pointer;font-size:12px;font-weight:600">Add</button>' +
+        '<div class="os-fieldac" style="display:none;left:0;top:100%"></div>' +
       '</div>' +
-      '<div class="os-hint">Drag a row ONTO another to group them · top/bottom edge to place as a single (edge inside a group reorders within it) · drag a group header (⠿) to move the whole block · double-click a group name to rename.</div>' +
+      '<div class="os-hint">Drag a row ONTO another to group them · top/bottom edge to place as a single (edge inside a group reorders within it) · drag a group header (⠿) to move the whole block · double-click a group name to rename · type <b>$</b> in the message box for live replacement fields ($viewcount, $game, …).</div>' +
       '</div>';
 
     el.innerHTML = html;
@@ -783,6 +818,80 @@ dashboard.registerWidget('onscreen-text', {
         if (e.key === 'Enter') { if (addBtn) addBtn.click(); }
       });
     }
+
+    // ── Issue #44: $field autocomplete in the Add input ──────────────────
+    // Typing "$" pops a suggestion list of every registered replacement
+    // field (name + description) filtered by what follows the $; clicking
+    // or Tab/Enter completes the field at the caret. The list lives in
+    // data.fields (listFields() — same source the server resolves with).
+    var fields = (data.fields || []);
+    var facEl  = el.querySelector('.os-fieldac');
+    var facIdx = -1;
+    var facItems = [];
+
+    function facMatches() {
+      var v   = input ? input.value : '';
+      var pos = input ? input.selectionStart : 0;
+      var seg = v.slice(0, pos);
+      var m   = /\$([A-Za-z0-9_]*)$/.exec(seg);
+      if (!m) return [];
+      var q = m[1].toLowerCase();
+      return fields.filter(function (f) {
+        return f.name.slice(1).toLowerCase().indexOf(q) === 0;
+      });
+    }
+
+    function facClose() {
+      if (facEl) facEl.innerHTML = '';
+      facIdx = -1; facItems = [];
+    }
+
+    function facRender() {
+      if (!facEl) return;
+      facItems = facMatches();
+      if (!facItems.length) { facClose(); return; }
+      facIdx = -1;
+      facEl.innerHTML = facItems.map(function (f, i) {
+        return '<div data-f="' + esc(f.name) + '" title="' + esc(f.description) + '">' +
+          esc(f.name) + (f.description ? ' — ' + esc(f.description.slice(0, 30)) : '') + '</div>';
+      }).join('');
+      facEl.querySelectorAll('[data-f]').forEach(function (d, i) {
+        d.addEventListener('mousedown', function (ev) { ev.preventDefault(); facPick(i); });
+      });
+    }
+
+    function facPick(i) {
+      var f = facItems[i];
+      if (!f || !input) { facClose(); return; }
+      var v   = input.value;
+      var pos = input.selectionStart;
+      var seg = v.slice(0, pos);
+      var start = seg.lastIndexOf('$');
+      if (start === -1) { facClose(); return; }
+      input.value = v.slice(0, start) + f.name + ' ' + v.slice(pos);
+      var np = start + f.name.length + 1;
+      input.setSelectionRange(np, np);
+      facClose();
+      input.focus();
+    }
+
+    if (input && !input.__facWired) {
+      input.__facWired = true;
+      input.addEventListener('input', facRender);
+      input.addEventListener('keyup', function (e) {
+        if (e.key === 'Escape') facClose();
+        else facRender();
+      });
+      input.addEventListener('keydown', function (e) {
+        if (!facItems.length) return;
+        e.stopPropagation();
+        if (e.key === 'ArrowDown') { e.preventDefault(); facIdx = Math.min(facIdx + 1, facItems.length - 1); facRender(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); facIdx = Math.max(facIdx - 1, 0); facRender(); }
+        else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); facPick(facIdx >= 0 ? facIdx : 0); }
+        else if (e.key === 'Escape') { facClose(); }
+      });
+      input.addEventListener('blur', function () { setTimeout(facClose, 150); });
+    }
   }).toString(),
 });
 
@@ -838,6 +947,17 @@ overlay.addRoute('/onscreen-text', (req, res) => {
     log.error('[onscreen-text] Could not read overlay.html:', e.message);
     res.writeHead(500); res.end('Onscreen text overlay not found');
   }
+});
+
+// Issue #42 — declare the page for the dashboard's Overlays tab.
+overlay.registerOverlayPage('/onscreen-text', {
+  title:       'Onscreen Text',
+  description: 'One centered message at a time, auto-fitted to fill the screen — $replacement fields supported.',
+  width:       1920,
+  height:      1080,
+  order:       55,
+  sectionId:   'onscreen-text',
+  source:      'onscreen-text',
 });
 
 // ── Rotation loop ────────────────────────────────────────────────────────────

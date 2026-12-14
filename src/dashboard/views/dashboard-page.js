@@ -68,6 +68,12 @@ function buildDashboardPage() {
     }));
   } catch { /* commands-list not loaded yet */ }
 
+  // Issue #42 — every standalone OBS browser-source page declared via
+  // overlay.registerOverlayPage(). Built at page-render time; the tab also
+  // re-fetches nothing (pages are static metadata that only changes on
+  // plugin reload/restart, which reloads this page too).
+  const overlayPagesMeta = require('../../overlay-server').listOverlayPages();
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -651,6 +657,21 @@ function buildDashboardPage() {
   .cmd-ac-item:hover, .cmd-ac-item.active { background: var(--accent-lo); color: var(--text); }
   .cmd-ac-name  { color: var(--accent); font-weight: 700; white-space: nowrap; }
   .cmd-ac-desc  { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* ── Chatter autocomplete (issue #43) — dropdown under user-like option
+     inputs; same look as the command dropdown. */
+  .chatter-ac {
+    display: none; position: fixed; z-index: 10500;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.45); max-height: 300px; overflow-y: auto;
+  }
+  .chatter-ac.open { display: block; }
+  .chatter-ac-item {
+    padding: 6px 10px; cursor: pointer; font-size: 12px; font-family: var(--mono);
+    color: var(--text); border-bottom: 1px solid var(--border);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chatter-ac-item:last-child { border-bottom: none; }
+  .chatter-ac-item:hover, .chatter-ac-item.active { background: var(--accent-lo); color: var(--accent); }
   /* ── Command catalog (issue #38) ── */
   .cmd-browse-btn {
     padding: 6px 12px; background: var(--surface2); color: var(--text);
@@ -760,6 +781,46 @@ function buildDashboardPage() {
   .pmfs-d-knob-err { font-size: 10px; color: #e53935; margin-top: 3px; }
   @media (max-width: 900px) { .pmfs-details { width: 260px; } .pmfs-filter { width: 130px; } }
   @media (max-width: 640px) { .pmfs-body { flex-direction: column; } .pmfs-details { width: auto; max-height: 45%; border-left: none; border-top: 1px solid var(--border); } }
+
+  /* ── Overlays tab (issue #42) ─────────────────────────────────────────
+   * Fullscreen overlay list, same chrome as the plugin map: a header
+   * button opens it, every registered OBS browser-source page appears as
+   * a card with a live scaled-down preview, and clicking a card opens the
+   * details menu (recommended OBS width×height + copyable link).
+   */
+  .ovfs { position: fixed; inset: 0; top: 52px; z-index: 9997; display: none; background: rgba(0,0,0,0.72); backdrop-filter: blur(2px); }
+  .ovfs-inner { height: 100%; display: flex; flex-direction: column; }
+  .ovfs-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .ovfs-title { font-size: 15px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text); }
+  .ovfs-sub { font-size: 10px; color: var(--muted); font-family: var(--mono); margin-left: 8px; }
+  .ovfs-close { margin-left: auto; background: none; border: 1px solid var(--border); color: var(--muted); border-radius: 4px; cursor: pointer; font-size: 16px; line-height: 1; padding: 2px 9px; }
+  .ovfs-close:hover { color: var(--text); }
+  .ovfs-grid { flex: 1; overflow-y: auto; padding: 18px; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; align-content: start; }
+  .ov-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; transition: border-color .15s, transform .15s; display: flex; flex-direction: column; }
+  .ov-card:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .ov-preview { position: relative; height: 132px; background: repeating-conic-gradient(#1a1a1e 0% 25%, #131316 0% 50%) 50% / 22px 22px; border-bottom: 1px solid var(--border); overflow: hidden; }
+  .ov-preview iframe { position: absolute; top: 0; left: 0; border: 0; background: transparent; pointer-events: none; transform-origin: 0 0; }
+  .ov-badge { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,0.7); color: var(--muted); font-family: var(--mono); font-size: 9px; padding: 2px 6px; border-radius: 3px; }
+  .ov-name { font-size: 12px; font-weight: 700; color: var(--text); padding: 8px 10px 2px; display: flex; align-items: center; gap: 6px; }
+  .ov-name .ov-route { font-family: var(--mono); font-size: 10px; color: var(--accent); }
+  .ov-desc { font-size: 10px; color: var(--muted); padding: 0 10px 8px; line-height: 1.35; }
+  /* Details menu — a positioned popover anchored to the clicked card. */
+  .ov-menu { position: fixed; z-index: 9999; background: var(--bg); border: 1px solid var(--accent); border-radius: 6px; padding: 12px 14px; width: 300px; box-shadow: 0 10px 32px rgba(0,0,0,0.6); }
+  .ov-menu h4 { font-size: 13px; font-weight: 700; color: var(--text); margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
+  .ov-menu .ov-menu-route { font-family: var(--mono); font-size: 10px; color: var(--accent); }
+  .ov-menu p { font-size: 11px; color: var(--muted); margin: 2px 0 10px; line-height: 1.4; }
+  .ov-specs { display: flex; gap: 8px; margin-bottom: 10px; }
+  .ov-spec { flex: 1; background: var(--surface2); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; }
+  .ov-spec .ov-spec-label { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .ov-spec .ov-spec-value { font-family: var(--mono); font-size: 14px; font-weight: 700; color: var(--text); }
+  .ov-link-row { display: flex; gap: 6px; }
+  .ov-link-row input { flex: 1; min-width: 0; background: var(--surface2); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-family: var(--mono); font-size: 10px; padding: 5px 8px; outline: none; }
+  .ov-link-row input:focus { border-color: var(--accent); }
+  .ov-copy { padding: 5px 12px; border: none; border-radius: 4px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; cursor: pointer; }
+  .ov-copy.copied { background: #22c55e; }
+  .ov-open { width: 100%; margin-top: 8px; padding: 6px 0; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+  .ov-open:hover { color: var(--text); border-color: var(--muted); }
+  .ov-empty { grid-column: 1 / -1; color: var(--muted); font-size: 12px; padding: 30px; text-align: center; }
   .cmd-catalog-filter {
     width: 220px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
     color: var(--text); font-size: 12px; padding: 6px 10px; outline: none;
@@ -876,6 +937,10 @@ function buildDashboardPage() {
     <button class="topbar-tiny-btn" id="plugin-map-btn" title="Fullscreen plugin relationship map (issue #39) — graph, commands, live config knobs">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="19" r="2.5"/><path d="M7 7.2 11 17"/><path d="M17 7.2 13 17"/><path d="M7.5 6h9"/></svg>
       Plugin Map
+    </button>
+    <button class="topbar-tiny-btn" id="overlays-btn" title="All registered overlay pages (issue #42) — previews, recommended OBS sizes, links">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+      Overlays
     </button>
     <div class="widgets-menu-wrap" id="widgets-menu-wrap">
       <button class="widgets-menu-btn" id="widgets-menu-btn" title="Minimized widgets">
@@ -1014,6 +1079,18 @@ function buildDashboardPage() {
   </div>
 </div>
 
+<!-- Overlays tab (issue #42): every registered OBS browser-source page -->
+<div class="ovfs" id="ovfs">
+  <div class="ovfs-inner">
+    <div class="ovfs-head">
+      <div class="ovfs-title">Overlays</div>
+      <span class="ovfs-sub" id="ovfs-sub"></span>
+      <button class="ovfs-close" id="ovfs-close">×</button>
+    </div>
+    <div class="ovfs-grid" id="ovfs-grid"></div>
+  </div>
+</div>
+
 <!-- Moderation modal -->
 <div class="mod-overlay" id="mod-overlay">
   <div class="mod-modal">
@@ -1071,6 +1148,8 @@ function buildDashboardPage() {
   }
   window.__pmCommands = PM_COMMANDS;
   const CHAT_COMMANDS = ${_safeJsonLiteral(chatCommandsMeta)};
+  // Issue #42 — every declared standalone OBS page (registerOverlayPage()).
+  const OVERLAY_PAGES = ${_safeJsonLiteral(overlayPagesMeta)};
 
   // Compile render functions
   const renderers = {};
@@ -2736,6 +2815,151 @@ ${collisionBrowserJs()}
   // Start with console visible and button highlighted
   consoleToggleBtn.classList.add('active');
 
+  // ── Overlays tab (issue #42) ───────────────────────────────────────────
+  // "create a tab to show all registered overlays — it would show all
+  // visual what each overlay shows, and then clicking on any of them will
+  // bring up a menu that includes the recommended specs (ie width x height)
+  // and a link."
+  //
+  // Grid of cards, one per registerOverlayPage() entry. Each card carries a
+  // LIVE preview: an <iframe> of the real page, scaled down so the
+  // recommended canvas fits the card (transform: scale). iframes are
+  // pointer-events:none so clicks open the menu instead of navigating the
+  // preview. The menu popover shows the recommended OBS width×height, the
+  // absolute URL (prefilled, one-click copy), and an open-in-tab button.
+  const ovfs       = document.getElementById('ovfs');
+  const ovfsGrid   = document.getElementById('ovfs-grid');
+  const ovfsSub    = document.getElementById('ovfs-sub');
+  const ovfsBtn    = document.getElementById('overlays-btn');
+  const ovfsClose  = document.getElementById('ovfs-close');
+  let   ovMenuEl   = null;   // the open details popover, if any
+
+  function ovCloseMenu() {
+    if (ovMenuEl) { ovMenuEl.remove(); ovMenuEl = null; }
+  }
+
+  function ovBuildGrid() {
+    ovfsGrid.innerHTML = '';
+    if (!OVERLAY_PAGES.length) {
+      ovfsGrid.innerHTML = '<div class="ov-empty">No overlay pages registered.<br>Plugins declare their OBS pages with <code>overlay.registerOverlayPage()</code>.</div>';
+      ovfsSub.textContent = '0 pages';
+      return;
+    }
+    ovfsSub.textContent = OVERLAY_PAGES.length + ' page' + (OVERLAY_PAGES.length === 1 ? '' : 's');
+    for (const p of OVERLAY_PAGES) {
+      const card = document.createElement('div');
+      card.className = 'ov-card';
+      card.dataset.route = p.route;
+
+      // Live scaled preview: iframe at the page's recommended canvas size,
+      // scaled to the card width. transform-origin 0 0 + absolute fill.
+      const preview = document.createElement('div');
+      preview.className = 'ov-preview';
+      const frame = document.createElement('iframe');
+      frame.loading = 'lazy';
+      frame.title = p.title;
+      frame.style.width  = p.width + 'px';
+      frame.style.height = p.height + 'px';
+      preview.appendChild(frame);
+      // Scale applied on the next frame, once the card width is measurable.
+      requestAnimationFrame(() => {
+        const w = preview.clientWidth;
+        if (w > 0) frame.style.transform = 'scale(' + (w / p.width) + ')';
+      });
+      const badge = document.createElement('span');
+      badge.className = 'ov-badge';
+      badge.textContent = p.width + '×' + p.height;
+      preview.appendChild(badge);
+
+      const name = document.createElement('div');
+      name.className = 'ov-name';
+      name.innerHTML = esc(p.title) + ' <span class="ov-route">' + esc(p.route) + '</span>';
+
+      const desc = document.createElement('div');
+      desc.className = 'ov-desc';
+      desc.textContent = p.description;
+
+      card.appendChild(preview);
+      card.appendChild(name);
+      card.appendChild(desc);
+      card.addEventListener('click', (ev) => {
+        if (ev.target.closest('.ov-menu')) return;
+        ovOpenMenu(card, p);
+      });
+      ovfsGrid.appendChild(card);
+      frame.src = p.route;   // set AFTER append: load begins inside the grid
+    }
+  }
+
+  function ovOpenMenu(card, p) {
+    ovCloseMenu();
+    const menu = document.createElement('div');
+    menu.className = 'ov-menu';
+
+    const link = window.location.origin + p.route;
+    menu.innerHTML =
+      '<h4>' + esc(p.title) + ' <span class="ov-menu-route">' + esc(p.route) + '</span></h4>' +
+      '<p>' + esc(p.description) + '</p>' +
+      '<div class="ov-specs">' +
+        '<div class="ov-spec"><div class="ov-spec-label">OBS width</div><div class="ov-spec-value">' + p.width + '</div></div>' +
+        '<div class="ov-spec"><div class="ov-spec-label">OBS height</div><div class="ov-spec-value">' + p.height + '</div></div>' +
+      '</div>' +
+      '<div class="ov-link-row">' +
+        '<input type="text" readonly value="' + esc(link) + '" onclick="this.select()">' +
+        '<button class="ov-copy">Copy</button>' +
+      '</div>' +
+      '<button class="ov-open">Open in browser tab</button>';
+
+    const copyBtn = menu.querySelector('.ov-copy');
+    copyBtn.addEventListener('click', () => {
+      const inp = menu.querySelector('input');
+      inp.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch { ok = false; }
+      if (!ok && navigator.clipboard) navigator.clipboard.writeText(link).catch(() => {});
+      copyBtn.textContent = 'Copied ✓';
+      copyBtn.classList.add('copied');
+      setTimeout(() => { copyBtn.textContent = 'Copy'; copyBtn.classList.remove('copied'); }, 1500);
+    });
+    menu.querySelector('.ov-open').addEventListener('click', () => {
+      window.open(p.route, '_blank');
+    });
+
+    document.body.appendChild(menu);
+    // Position: prefer beside the card, clamped to the viewport.
+    const r = card.getBoundingClientRect();
+    const mw = menu.offsetWidth || 300, mh = menu.offsetHeight || 260;
+    let left = r.right + 12;
+    if (left + mw > window.innerWidth - 12) left = Math.max(12, r.left - mw - 12);
+    if (left + mw > window.innerWidth - 12) left = Math.max(12, (window.innerWidth - mw) / 2);
+    let top = Math.min(Math.max(12, r.top), window.innerHeight - mh - 12);
+    menu.style.left = left + 'px';
+    menu.style.top  = top + 'px';
+    ovMenuEl = menu;
+
+    const dismiss = (ev) => {
+      if (ovMenuEl && !ovMenuEl.contains(ev.target) && !card.contains(ev.target)) {
+        ovCloseMenu();
+        document.removeEventListener('click', dismiss, true);
+      }
+    };
+    setTimeout(() => document.addEventListener('click', dismiss, true), 0);
+  }
+
+  function ovSetOpen(open) {
+    ovfs.style.display = open ? 'block' : 'none';
+    ovfsBtn.classList.toggle('active', open);
+    if (open) { ovBuildGrid(); }
+    else { ovCloseMenu(); ovfsGrid.innerHTML = ''; }   // iframes off when closed
+  }
+  ovfsBtn.addEventListener('click', () => {
+    ovSetOpen(ovfs.style.display !== 'block');
+  });
+  ovfsClose.addEventListener('click', () => ovSetOpen(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && ovfs.style.display === 'block') ovSetOpen(false);
+  });
+
   // ── Cmd panel resize ─────────────────────────────────────────────────────
   const cmdPanel  = document.getElementById('cmd-panel');
   const cmdResize = document.getElementById('cmd-resize');
@@ -3435,6 +3659,97 @@ ${collisionBrowserJs()}
 
   // ── Dynamic fields ───────────────────────────────────────────────────────
 
+  // ── Issue #43: chatter autocomplete for user-like option inputs ────────
+  // Fetch /dashboard/chatters?q=<typed> (debounced 150 ms) and render a
+  // suggestion dropdown under the input; ArrowUp/Down move, Enter/Tab or a
+  // click picks, Escape closes. Suggestions are people who actually sent a
+  // chat message in the last 10 minutes — "currently in chat" — which is
+  // the exact audience the issue asked for.
+  let _chatterACInput = null;   // input currently owning the dropdown
+  let _chatterACList  = [];     // current suggestions (usernames)
+  let _chatterACIdx   = -1;     // highlighted index
+  let _chatterACTimer = null;   // debounce timer
+  const _chatterACDiv = document.createElement('div');
+  _chatterACDiv.className = 'chatter-ac';
+  document.body.appendChild(_chatterACDiv);
+
+  function _chatterACRender() {
+    _chatterACDiv.innerHTML = '';
+    if (!_chatterACList.length) { _chatterACDiv.classList.remove('open'); return; }
+    _chatterACList.slice(0, 10).forEach((name, i) => {
+      const row = document.createElement('div');
+      row.className = 'chatter-ac-item' + (i === _chatterACIdx ? ' active' : '');
+      row.textContent = name;
+      row.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        if (_chatterACInput) _chatterACInput.value = name;
+        _chatterACClose();
+      });
+      _chatterACDiv.appendChild(row);
+    });
+    const rect = _chatterACInput.getBoundingClientRect();
+    _chatterACDiv.style.left  = rect.left + 'px';
+    _chatterACDiv.style.width = rect.width + 'px';
+    _chatterACDiv.style.top    = (rect.bottom + 4) + 'px';
+    _chatterACDiv.classList.add('open');
+  }
+
+  function _chatterACClose() {
+    _chatterACDiv.classList.remove('open');
+    _chatterACDiv.innerHTML = '';
+    _chatterACList = [];
+    _chatterACIdx  = -1;
+  }
+
+  function attachChatterAC(input) {
+    input.addEventListener('focus', () => {
+      _chatterACInput = input;
+      input.dispatchEvent(new Event('input'));   // seed with everyone
+    });
+    input.addEventListener('input', () => {
+      _chatterACInput = input;
+      if (_chatterACTimer) clearTimeout(_chatterACTimer);
+      _chatterACTimer = setTimeout(async () => {
+        try {
+          const resp = await fetch('/dashboard/chatters?q=' + encodeURIComponent(input.value.trim()));
+          if (resp.status === 401) { window.location.href = '/dashboard/login?redirect=' + encodeURIComponent('/dashboard'); return; }
+          const data = await resp.json();
+          if (!data.ok || !_chatterACInput || _chatterACInput !== input) return;
+          _chatterACList = data.usernames ?? [];
+          _chatterACIdx  = -1;
+          _chatterACRender();
+        } catch { /* network blip — dropdown just stays closed */ }
+      }, 150);
+    });
+    input.addEventListener('keydown', (e) => {
+      if (!_chatterACDiv.classList.contains('open')) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        _chatterACIdx = (_chatterACIdx + 1) % Math.min(_chatterACList.length, 10);
+        _chatterACRender();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        _chatterACIdx = (_chatterACIdx - 1 + Math.min(_chatterACList.length, 10)) % Math.min(_chatterACList.length, 10);
+        _chatterACRender();
+      } else if (e.key === 'Enter' && _chatterACIdx >= 0) {
+        e.preventDefault();
+        input.value = _chatterACList[_chatterACIdx];
+        _chatterACClose();
+      } else if (e.key === 'Tab' && _chatterACIdx >= 0) {
+        e.preventDefault();
+        input.value = _chatterACList[_chatterACIdx];
+        _chatterACClose();
+      } else if (e.key === 'Escape') {
+        _chatterACClose();
+      }
+    });
+    input.addEventListener('blur', () => {
+      // Clicking a suggestion uses mousedown (prevents blur before pick);
+      // a real blur outside closes after a tick.
+      setTimeout(() => { if (document.activeElement !== input) _chatterACClose(); }, 120);
+    });
+  }
+
   function renderDynamicFields(item) {
     _currentInputs = {};
     cmdDynFields.innerHTML = '';
@@ -3472,6 +3787,16 @@ ${collisionBrowserJs()}
         input.autocomplete = 'off';
         input.spellcheck = false;
         input.addEventListener('keydown', (e) => { if (e.key === 'Enter') cmdSubmit.click(); });
+
+        // ── Issue #43: user-like options autocomplete to live chatters ──
+        // /ban, /vip, /unvip, /timeout, /points give … every command whose
+        // option is named like a username (user, username, target, viewer)
+        // gets a dropdown of people CURRENTLY IN CHAT (chatted in the last
+        // 10 min), filtered live as the operator types. Selecting a
+        // suggestion fills the input.
+        if (/^(user|username|target|viewer|person|chatter)s?$/i.test(opt.name)) {
+          attachChatterAC(input);
+        }
       }
       input.id = 'cmd-opt-' + opt.name;
       wrap.appendChild(input);

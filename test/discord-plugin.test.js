@@ -188,19 +188,27 @@ test('onMembersChanged fires on record/clear (live overlay refresh)', () => {
   assert.strictEqual(fired, 2);
 });
 
-test('overlay.html: scrolling wheel with t2 red + t3 rainbow', () => {
+test('overlay.html: TOP-DOWN scrolling wheel with t2 red + t3 rainbow (issue #46)', () => {
   const html = fs.readFileSync(path.join(ROOT, 'src', 'plugins', 'sub-wheel', 'overlay.html'), 'utf8');
-  // seamless scroll animation
+  // seamless scroll animation — issue #46: VERTICAL top-down (translateY),
+  // replacing the old horizontal translateX wheel.
   assert.ok(/@keyframes\s+wheel-scroll/.test(html), 'wheel keyframes');
-  assert.ok(/translateX\(-50%\)/.test(html), 'loop wrap translation');
+  assert.ok(/translateY\(-50%\)/.test(html), 'vertical loop wrap translation');
+  assert.ok(!/translateX\(-50%\)/.test(html), 'horizontal wrap is gone');
+  assert.ok(/flex-direction:\s*column/.test(html), 'vertical strip layout');
   assert.ok(/animation-duration:\s*var\(--wheel-duration/.test(html), 'duration variable');
+  // issue #46: no platform emoji dots — platform colour lives on the t1 name
+  assert.ok(!html.includes('platform-dot'), 'no platform indicator dots');
+  assert.ok(!html.includes('🟣') && !html.includes('🔴'), 'no platform emoji');
+  assert.ok(/\.t1\.twitch/.test(html) && /\.t1\.youtube/.test(html), 't1 platform colour classes');
   // t2 red
   assert.ok(/\.t2\s*{[^}]*color:\s*var\(--t2-color\)/.test(html.replace(/\n/g, '')) || /\.t2\s*{[^}]*#ff3f3f/.test(html.replace(/\n/g, '')),
     't2 red');
   assert.ok(/--t2-color:\s*#ff3f3f/.test(html), 'red value');
-  // t3 rainbow animation
+  // t3 rainbow animation — issue #46: saturated HSL stops, not the muted pastels
   assert.ok(/@keyframes\s+rainbow-slide/.test(html), 'rainbow keyframes');
   assert.ok(/background-clip:\s*text/.test(html), 'gradient text clip');
+  assert.ok(/hsl\(\s*0,\s*100%/.test(html), 'fully saturated rainbow stops');
   assert.ok(html.includes('.t3'), 't3 class present');
   // SSE consumption of the section
   assert.ok(html.includes("SSE_ID = 'sub-wheel'"), 'SSE section id');

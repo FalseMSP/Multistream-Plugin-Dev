@@ -219,9 +219,11 @@ test('payload shape: messages + current + rotateMs + count', () => {
   plugin._resetForTest();
   plugin._addMessage('hello');
   const p = plugin._payload();
+  // Issue #44 added: fields, resolved, resolvedPreview
   assert.deepStrictEqual(
     Object.keys(p).sort(),
-    ['count', 'hiddenCount', 'index', 'messages', 'rotateMs', 'slots', 'visibleCount']);
+    ['count', 'fields', 'hiddenCount', 'index', 'messages', 'resolved',
+     'resolvedPreview', 'rotateMs', 'slots', 'visibleCount']);
   assert.strictEqual(p.count, 1);
   assert.strictEqual(p.visibleCount, 1);
   assert.strictEqual(p.hiddenCount, 0);

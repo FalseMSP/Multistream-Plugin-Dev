@@ -392,6 +392,56 @@ function _notify() {
 Register at module load, exactly where you `registerSection()` /
 `dashboard.registerWidget()` — that's what `gd-queue` does for its level queue.
 
+### Replacement fields (issue #44)
+
+Anywhere your plugin prints viewer-facing text (chat replies, overlay
+messages), `$fields` can inject live stream state. The registry lives in
+`src/replacement-fields.js`; built-ins: `$viewcount` (combined live viewers),
+`$game` (current category), `$subs` (YT subs + TW followers),
+`$recentDono` (last super chat / bits), `$recentSub` (last sub / member
+event). Canned `!command` responses and onscreen-text messages resolve them
+automatically; for your own surfaces:
+
+```js
+const replacementFields = require('../../replacement-fields');
+
+// consume
+const text = replacementFields.applyFields('$viewcount viewers on $game!');
+
+// register your own (call at module load or init; last registration wins)
+replacementFields.registerField('$queue', () => `${_queue.length} levels`, {
+  description: 'levels waiting in the GD queue',   // shown in autocomplete
+});
+replacementFields.unregisterField('$queue');
+```
+
+Rules: names are `$word` (letters/digits/underscore), matching is
+case-insensitive, longest name wins on prefixes, unknown fields are left
+as-is, and a `$` inside a resolver's own output (e.g. `$5.00` in a donation
+amount) is never re-expanded — resolution is a single pass. `listFields()`
+feeds autocomplete UIs (the onscreen-text Add box uses it).
+
+### Declaring a standalone OBS page (issue #42)
+
+If your plugin serves a browser-source page via `overlay.addRoute()`,
+declare it so the dashboard's **Overlays** tab lists it (live scaled
+preview, recommended OBS size, copyable link):
+
+```js
+overlay.registerOverlayPage('/my-plugin', {
+  title:       'My Plugin',                     // card name (required)
+  description: 'What the overlay shows',        // one sentence (required)
+  width:       400, height: 600,                // recommended OBS canvas (required)
+  order:       50,                              // sort weight in the tab
+  sectionId:   'my-plugin',                     // SSE section it listens to, if any
+  source:      'my-plugin',                     // your plugin id (logging)
+});
+```
+
+Register at module load next to your `registerSection()` call. All shipped
+pages (sub wheel, onscreen text, sub counter, gacha, GD queue, event feed,
+stopwatch, timer, TNT, the three chat mirrors) are declared this way.
+
 ### What the panels receive
 
 `GET /ext/state` (viewer JWT) and every PubSub broadcast carry the same

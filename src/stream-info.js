@@ -16,6 +16,13 @@
  * session samples store the COMBINED count (Twitch + YouTube). The per-platform
  * split stays available via snapshot.twitchViewers / snapshot.ytViewers.
  *
+ * Issue #41 — the session samples themselves now carry the split too: each
+ * sample is [epochSeconds, combined, gameIndex, twitchViewers, ytViewers].
+ * The last two slots are OPTIONAL (undefined) in samples written by older
+ * builds — readers must treat missing entries as "split unknown" and fall
+ * back to the combined count. That keeps old session files loading (the
+ * 5-tuple is appended, never inserted, so indices 0–2 are unchanged).
+ *
  * Why polling instead of EventSub:
  *   Twitch's EventSub has stream.online / stream.offline events but NO
  *   viewer-count event — the Helix /streams endpoint is the ONLY source of
@@ -109,7 +116,7 @@ function _copySession(s) {
   if (!s) return null;
   return {
     ...s,
-    samples: (s.samples ?? []).map(x => [x[0], x[1], x[2]]),
+    samples: (s.samples ?? []).map(x => [x[0], x[1], x[2], x[3], x[4]]),
     games:   (s.games ?? []).slice(),
     peak:    { ...(s.peak ?? { v: 0, t: null }) },
   };
@@ -138,12 +145,22 @@ function _appendSample(nowMs) {
   const gi   = _gameIndex(session, _snapshot.gameName);
   const last = session.samples[session.samples.length - 1];
 
-  // Two polls inside the same second → refresh the last sample in place
+  // Two polls inside the same second → refresh the last sample in place.
+  // Issue #41: the 5-tuple carries the per-platform split too
+  // [tSec, combined, gameIndex, twitchViewers, ytViewers].
   if (last && last[0] === tSec) {
     last[1] = _snapshot.viewers;
     last[2] = gi;
+    last[3] = _snapshot.twitchViewers;
+    last[4] = _snapshot.ytViewers;
   } else {
-    session.samples.push([tSec, _snapshot.viewers, gi]);
+    session.samples.push([
+      tSec,
+      _snapshot.viewers,
+      gi,
+      _snapshot.twitchViewers,
+      _snapshot.ytViewers,
+    ]);
   }
   session.rawSampleCount = (session.rawSampleCount ?? 0) + 1;
 
@@ -403,17 +420,33 @@ function getAllSessions() { return _sessions.map(_copySession); }
 
 /**
  * Summary statistics for a session object (works for open or frozen ones).
+ * Issue #41: peaks now also come per-platform (null when the split was
+ * never recorded — legacy samples), so the widget can show Twitch vs
+ * YouTube independent peaks.
  * @param {{ startedAt: number, endedAt?: number|null, samples?: Array }} session
- * @returns {{ peak: number, peakAt: number|null, avg: number, count: number, durationMs: number }}
+ * @returns {{ peak: number, peakAt: number|null, avg: number, count: number, durationMs: number,
+ *             twitchPeak: number|null, ytPeak: number|null }}
  */
 function getSessionStats(session) {
-  if (!session) return { peak: 0, peakAt: null, avg: 0, count: 0, durationMs: 0 };
+  if (!session) return { peak: 0, peakAt: null, avg: 0, count: 0, durationMs: 0, twitchPeak: null, ytPeak: null };
   const samples = session.samples ?? [];
   let peak = 0, peakAt = null, sum = 0;
-  for (const [t, v] of samples) {
+  let twPeak = null, ytPeak = null;
+  let hasSplit = false;
+  for (const s of samples) {
+    const [t, v] = s;
     if (v > peak) { peak = v; peakAt = t * 1000; }
     sum += v;
+    if (typeof s[3] === 'number') {
+      hasSplit = true;
+      if (s[3] > (twPeak ?? 0)) twPeak = s[3];
+    }
+    if (typeof s[4] === 'number') {
+      hasSplit = true;
+      if (s[4] > (ytPeak ?? 0)) ytPeak = s[4];
+    }
   }
+  if (!hasSplit) { twPeak = null; ytPeak = null; }
   const endedAt = session.endedAt ?? Date.now();
   return {
     peak,
@@ -421,6 +454,8 @@ function getSessionStats(session) {
     avg:    samples.length ? Math.round(sum / samples.length) : 0,
     count:  samples.length,
     durationMs: Math.max(0, endedAt - (session.startedAt ?? endedAt)),
+    twitchPeak: twPeak,
+    ytPeak:     ytPeak,
   };
 }
 

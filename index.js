@@ -30,6 +30,8 @@ const queue               = require('./src/queue');
 const log                 = require('./src/logger');
 const plugins             = require('./src/plugins/index');
 const streamInfo          = require('./src/stream-info');
+const replacementFields   = require('./src/replacement-fields'); // issue #44: $fields
+const chatters            = require('./src/chatters');             // issue #43: chat presence
 
 const { startOverlayServer } = require('./src/overlay-server');
 const {
@@ -269,6 +271,15 @@ async function main() {
     discord.sendRedeem(redeem);
   }, 'core');
   queue.onDonation((donation) => discord.sendDonation(donation), 'core');
+  // Issue #44 — the same donation stream feeds the $recentDono / $recentSub
+  // replacement fields (one extra core-owned listener; the plugin map's
+  // edge model stays intact). noteDonation classifies sub-type events into
+  // the $recentSub slot itself.
+  queue.onDonation((donation) => replacementFields.noteDonation(donation), 'core');
+  // Issue #43 — chat presence feed: every chat message notes its author so
+  // the dashboard's command panel can autocomplete usernames to people who
+  // are actually in chat right now.
+  queue.onMessage((msg) => chatters.noteChatter(msg), 'core');
 
   // 4. Wire mod action handlers: Discord /ban /vip → Twitch & YouTube
   discord.onModAction('ban', async (platform, username, reason) => {

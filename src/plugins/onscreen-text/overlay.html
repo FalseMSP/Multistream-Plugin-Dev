@@ -84,6 +84,29 @@
   var haveShown = false;      // first paint has no fade-in
   var timer     = null;
 
+  // Issue #44 — replacement fields. The server resolves every slot's text
+  // against the live registry ($viewcount, $game, $recentDono, …) on each
+  // payload push and sends the results in `resolved` (same index order as
+  // `slots`; group slots carry an array aligned with `members`). We render
+  // the RESOLVED string so $fields update live on stream without waiting
+  // for the rotation. When `resolved` is absent (older payload), fall back
+  // to the raw slot text — a $field then shows literally, never blank.
+  var resolved  = [];
+
+  // The text the given slot shows RIGHT NOW — resolved form if available.
+  function slotText(s, i) {
+    if (!s) return '';
+    var r = resolved[i];
+    if (s.kind === 'single') return (typeof r === 'string' && r) ? r : s.text;
+    if (s.kind === 'group' && s.members && s.members.length) {
+      var mi = memberIdx[s.group] || 0;
+      mi = ((mi % s.members.length) + s.members.length) % s.members.length;
+      var rm = Array.isArray(r) ? r[mi] : undefined;
+      return (typeof rm === 'string' && rm) ? rm : s.members[mi].text;
+    }
+    return '';
+  }
+
   // memberIndex per group slot, persisted locally across data refreshes:
   // when the server rebuilds slots (add/remove/hide), the per-group member
   // cursors below are re-seeded from the payload so the overlay keeps
@@ -113,8 +136,10 @@
   }
 
   // The text the given slot shows RIGHT NOW. Group slot → member at this
-  // slot's local round-robin position; single slot → its text.
-  function slotText(s) {
+  // slot's local round-robin position; single slot → its text. (The $field
+  // RESOLVED variant is slotText(s, i) above; this raw form is only used
+  // for the change-detection comparisons in advance().)
+  function slotRawText(s) {
     if (!s) return '';
     if (s.kind === 'single') return s.text;
     if (s.kind === 'group' && s.members && s.members.length) {
@@ -129,7 +154,7 @@
     if (slots.length === 0) { fitEl.textContent = ''; return; }
     cursor = ((i % slots.length) + slots.length) % slots.length;
     var s = slots[cursor];
-    fitEl.textContent = slotText(s);
+    fitEl.textContent = slotText(s, cursor);
     fit();
     if (statusEl) {
       statusEl.textContent = 'Slot ' + (cursor + 1) + ' of ' + slots.length +
@@ -146,8 +171,9 @@
     }
     if (slots.length === 1) {
       // Single-slot rotation (one group, or one visible message): still
-      // fade when the GROUP member changes; a lone single is static.
-      var changed = slotText(leaving) !== fitEl.textContent;
+      // fade when the GROUP member (or a $field resolution) changes; a lone
+      // single is static.
+      var changed = slotText(leaving, cursor) !== fitEl.textContent;
       if (!changed) return;
       el.classList.add('swap');
       setTimeout(function () {
@@ -173,6 +199,13 @@
     var next  = Array.isArray(data.slots) ? data.slots : [];
     rotateMs  = Number(data.rotateMs) || 10000;
 
+    // Issue #44 — the resolved (field-expanded) text per slot. Track
+    // whether it changed too: an unchanged slot list whose $viewcount value
+    // moved must still repaint the current slot, live on stream.
+    var nextResolved = Array.isArray(data.resolved) ? data.resolved : [];
+    var resolvedChanged = JSON.stringify(nextResolved) !== JSON.stringify(resolved);
+    resolved = nextResolved;
+
     // Drop cursors of groups that no longer exist (ungrouped / renamed /
     // merged) so stale names never resurface on a later re-tag.
     var alive = {};
@@ -184,6 +217,14 @@
     // not reset the group round-robin mid-lap.
     var same = next.length === slots.length &&
                JSON.stringify(next) === JSON.stringify(slots);
+
+    // Same slots, same pointer, but a $field value moved (e.g. $viewcount
+    // +1 on the next poll) → repaint the CURRENT slot without a fade or a
+    // rotation jump. Instant, no visual disruption.
+    if (same && resolvedChanged && haveShown) {
+      show(cursor);
+      return;
+    }
 
     var start;
     if (same) {

@@ -8,8 +8,9 @@
     --bg: transparent;
     --fg: #eaeaea;
     --t1-color: #eaeaea;
+    --tw-color: #b388ff;   /* Twitch names stay purple-tinted (issue #46) */
+    --yt-color: #ff6b6b;   /* YouTube names stay red-tinted (issue #46) */
     --t2-color: #ff3f3f;
-    --divider: '·';
   }
 
   html, body {
@@ -23,85 +24,104 @@
 
   body { display: flex; align-items: center; height: 100vh; }
 
-  /* ── The wheel ────────────────────────────────────────────────────────────
-     A horizontal scrolling wheel: the full list slides right-to-left in a
-     seamless loop. The strip content is duplicated once so the keyframe can
-     translate -50% for a wrap without a visible jump. Height fills OBS
-     browser-source frames of any size; scale the font with vh so names stay
-     legible at typical 1920×~110 strip sizes. */
+  /* ── The wheel (issue #46: scrolls TOP-DOWN) ─────────────────────────────
+     A vertical scrolling wheel: the full list slides downward through the
+     overlay in a seamless loop. The strip content is duplicated once so
+     the keyframe can translate -50% of one full copy for a wrap with no
+     visible jump. Width fills OBS browser-source frames of any size; the
+     font scales with vh so names stay legible at typical 400×600 strip
+     sizes and readable at 1920×1080. */
 
   .wheel {
+    height: 100%;
     width: 100%;
     overflow: hidden;
-    white-space: nowrap;
-    padding: 1.2vh 0;
+    padding: 0 1vw;
   }
 
   .strip {
-    display: inline-flex;
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 3.5vw;
-    padding-left: 3.5vw;
+    gap: 2.2vh;
+    padding: 2.2vh 0;
     will-change: transform;
     animation: wheel-scroll linear infinite;
     animation-duration: var(--wheel-duration, 40s);
   }
 
-  /* Seamless loop: two copies of the list, translate by exactly one copy. */
+  /* Seamless loop: two copies of the list, translate by exactly one copy.
+     Positive Y = downward motion, so the list ENTERS from the top and
+     exits at the bottom — the requested top-down scroll. */
   @keyframes wheel-scroll {
-    from { transform: translateX(0); }
-    to   { transform: translateX(-50%); }
+    from { transform: translateY(-50%); }
+    to   { transform: translateY(0); }
   }
 
   /* A short strip would fly past too fast; an empty one shouldn't move at
      all — duration is computed in JS from the member count (min 12s). */
 
   .member {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.6vw;
-    font-size: 3.2vh;
+    display: block;
+    font-size: 3.4vh;
     font-weight: 600;
     letter-spacing: 0.02em;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+    text-align: center;
+    white-space: nowrap;
   }
 
-  .member .platform-dot {
-    font-size: 0.8em;
-  }
+  /* Tier 1 / plain — the platform colour now lives HERE (issue #46: the
+     twitch/youtube indicator emoji are GONE; the name itself carries the
+     platform colour, so the wheel reads clean at any size). */
+  .t1.twitch  { color: var(--tw-color); }
+  .t1.youtube { color: var(--yt-color); }
+  .t1         { color: var(--t1-color); }   /* unknown platform → neutral */
 
-  /* Tier 1 / plain — default look */
-  .t1 { color: var(--t1-color); }
-
-  /* Tier 2 — RED (issue #37 spec) */
+  /* Tier 2 — RED (issue #37 spec, unchanged) */
   .t2 {
     color: var(--t2-color);
     text-shadow: 0 0 1.4vh rgba(255, 63, 63, 0.55);
   }
 
-  /* Tier 3 — RAINBOW (issue #37 spec): animated hue sweep per name, with a
-     per-name animation-delay so the band doesn't read as one flat gradient. */
+  /* Tier 3 — RAINBOW (issue #46: "rainbow also looks kinda muted, so look
+     into fixing that"). The old gradient used pastel hex stops with
+     background-clip:text, which read washed out at OBS sizes. Now: fully
+     saturated HSL hues (100% sat) with brighter lightness, a vertical
+     gradient direction matching the scroll axis, an animated background
+     position plus a subtle white glow (drop-shadow) so the glyphs stay
+     punchy against any stream background, and a per-name
+     animation-delay so the phase differs across the wheel. */
   .t3 {
     color: #fff;
-    background: linear-gradient(90deg,
-      #ff5f5f, #ffb84d, #ffe74d, #5fff8f, #5fd9ff, #b95fff, #ff5fd4, #ff5f5f);
-    background-size: 400% 100%;
+    background: linear-gradient(180deg,
+      hsl(0,   100%, 60%) 0%,
+      hsl(30,  100%, 57%) 12%,
+      hsl(60,  100%, 52%) 25%,
+      hsl(120, 100%, 55%) 38%,
+      hsl(180, 100%, 52%) 50%,
+      hsl(240, 100%, 62%) 62%,
+      hsl(300, 100%, 58%) 75%,
+      hsl(330, 100%, 62%) 88%,
+      hsl(0,   100%, 60%) 100%);
+    background-size: 100% 300%;
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
-    animation: rainbow-slide 6s linear infinite;
+    filter: drop-shadow(0 0 0.9vh rgba(255, 255, 255, 0.45));
+    animation: rainbow-slide 5s linear infinite;
   }
 
   @keyframes rainbow-slide {
-    from { background-position: 0% 50%; }
-    to   { background-position: 400% 50%; }
+    from { background-position: 50% 0%; }
+    to   { background-position: 50% 300%; }
   }
 
   /* Empty-state line */
   .empty {
     font-size: 2.6vh;
     opacity: 0.75;
-    padding-left: 3.5vw;
+    padding: 1vh 1vw;
   }
 </style>
 </head>
@@ -125,13 +145,18 @@
     }[c]));
   }
 
-  /** Build one copy of the member strip. */
+  /** Build one copy of the member strip (issue #46: no platform dots). */
   function renderMembers(members) {
-    return members.map(m => {
-      const plat = m.platform === 'youtube'
-        ? '<span class="platform-dot">🔴</span>'
-        : '<span class="platform-dot">🟣</span>';
-      return `<span class="member t${m.tier}">${plat}${esc(m.username)}</span>`;
+    return members.map((m, i) => {
+      // Platform shows through the tier-1 NAME COLOUR only — the emoji
+      // indicator is gone. t2/t3 keep their tier styling regardless of
+      // platform (red / rainbow), exactly as the issue asked.
+      const plat = m.tier === 1
+        ? ' ' + (m.platform === 'youtube' ? 'youtube' : (m.platform === 'twitch' ? 'twitch' : ''))
+        : '';
+      // Per-name animation phase so the rainbow doesn't read as one flat band.
+      const delay = (i * 0.7).toFixed(2);
+      return `<span class="member t${m.tier}${plat}" style="animation-delay:${delay}s">${esc(m.username)}</span>`;
     }).join('<span class="member t1">·</span>');
   }
 
@@ -143,11 +168,11 @@
     lastPayload = sig;
 
     if (!payload.members.length) {
-      wheel.innerHTML = '<div class="empty" id="empty">no active subs yet — the wheel starts with the first sub/member</div>';
+      wheel.innerHTML = '<div class="empty">no active subs yet — the wheel starts with the first sub/member</div>';
       return;
     }
 
-    // Duplicate the strip so the -50% keyframe wraps seamlessly.
+    // Duplicate the strip so the -50%→0 keyframe wraps seamlessly.
     const one = renderMembers(payload.members);
     // Duration scales with list length: ~3.5s per member, clamped 12–240s.
     const dur = Math.min(240, Math.max(12, payload.members.length * 3.5));
