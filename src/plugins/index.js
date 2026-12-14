@@ -33,6 +33,11 @@ require('../overlay-server');
 
 const _plugins = [];
 
+// Runtime enable/disable state (issue #39) — see setPluginEnabled(). Populated
+// by loadPlugins() from plugins.json and mutated live by the dashboard.
+/** @type {Set<string>} */
+const _disabled = new Set();
+
 /**
  * Auto-discover and load all subdirectory plugins.
  * Safe to call multiple times — skips already-loaded plugin IDs.
@@ -72,6 +77,7 @@ function loadPlugins() {
       if (_plugins.find(p => p.id === plugin.id)) continue; // already loaded
       if (disabled.has(plugin.id)) {
         log.info(`[Plugins] Skipped disabled plugin: ${plugin.id} (plugins.json)`);
+        _disabled.add(plugin.id); // issue #39: reflect in the live registry
         continue;
       }
       _plugins.push(plugin);
@@ -83,6 +89,96 @@ function loadPlugins() {
 
 }
 
+// ─── Runtime enable/disable (issue #39) ───────────────────────────────────────
+// The dashboard's plugin-map widget toggles plugins with one click. Disabled
+// plugins stay LOADED (their overlay sections / dashboard widgets / routes
+// persist) but are bypassed at every dispatch point: runPipeline,
+// handlePluginInteraction, and the plugin init/chat-ready passes. The state
+// persists to plugins.json so a restart keeps the operator's choice, and
+// re-enabling re-runs init() + onChatReady() with the last runtime context so
+// queue listeners come straight back.
+
+/** @type {object|null} the context handed to the last initPlugins() call */
+let _lastContext = null;
+
+/** @type {object|null} the chatReply handed to the last setChatReply() call */
+let _lastChatReply = null;
+
+/** True when the plugin id is currently disabled. */
+function isPluginDisabled(id) {
+  return _disabled.has(String(id));
+}
+
+/**
+ * Enable or disable a plugin at runtime. Returns the new state.
+ * Disabling stops processMessage/interactions/init passes immediately.
+ * Enabling replays init(context) + onChatReady(chatReply) with the most
+ * recent runtime context so the plugin resumes cleanly (listeners it
+ * registered directly stay registered — see README note).
+ */
+function setPluginEnabled(id, enabled) {
+  id = String(id);
+  const plugin = _plugins.find(p => p.id === id);
+  if (!plugin) return null; // unknown id — caller reports 404-ish
+
+  enabled = !!enabled;
+  const wasDisabled = _disabled.has(id);
+  if (enabled && wasDisabled) {
+    _disabled.delete(id);
+    _writePluginsJson();
+    log.info(`[Plugins] Plugin enabled: ${id}`);
+    // Replay the init passes so a re-enabled plugin gets its queue
+    // listeners / route handlers behaviour back (they were being bypassed,
+    // not unregistered — but re-init is idempotent-safe for our plugins and
+    // refreshes anything that polls state at init time).
+    if (typeof plugin.init === 'function' && _lastContext) {
+      try { plugin.init(_lastContext); }
+      catch (err) { log.error(`[Plugins] Re-init error in ${plugin.id}:`, err.message); }
+    }
+    if (typeof plugin.onChatReady === 'function' && _lastChatReply) {
+      try { plugin.onChatReady(_lastChatReply); }
+      catch (err) { log.error(`[Plugins] Re-onChatReady error in ${plugin.id}:`, err.message); }
+    }
+  } else if (!enabled && !wasDisabled) {
+    _disabled.add(id);
+    _writePluginsJson();
+    log.info(`[Plugins] Plugin disabled: ${id}`);
+  }
+  return { id, enabled: !_disabled.has(id) };
+}
+
+/** Persist the disabled set to src/plugins/plugins.json (creates when needed). */
+function _writePluginsJson() {
+  const cfgPath = path.join(__dirname, 'plugins.json');
+  try {
+    const fs = require('fs');
+    fs.writeFileSync(cfgPath, JSON.stringify({ disabled: [..._disabled] }, null, 2));
+  } catch (err) {
+    log.error('[Plugins] Could not persist plugins.json:', err.message);
+  }
+}
+
+/**
+ * Every loaded plugin with its runtime state, for the dashboard plugin map
+ * (issue #39). Command counts come from getPluginCommandsMeta()'s data.
+ * `core` plugins (id 'discord' etc.) are flagged so the graph can anchor
+ * them visually.
+ */
+function listPlugins() {
+  const meta = {};
+  for (const m of getPluginCommandsMeta()) {
+    meta[m.pluginId] = (meta[m.pluginId] ?? 0) + 1;
+  }
+  return _plugins.map(p => ({
+    id:       p.id,
+    enabled:  !_disabled.has(p.id),
+    commands: meta[p.id] ?? 0,
+    hasProcessMessage: typeof p.processMessage === 'function',
+    hasInteraction:   typeof p.handleInteraction === 'function',
+    hasInit:          typeof p.init === 'function',
+  })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 /**
  * Call init(context) on every plugin that declares one.
  * @param {object} context
@@ -90,7 +186,9 @@ function loadPlugins() {
  *   chatReply:  { twitch: async fn(text), youtube: async fn(text) }
  */
 function initPlugins(context) {
+  _lastContext = context; // issue #39: replayed on re-enable
   for (const plugin of _plugins) {
+    if (_disabled.has(plugin.id)) continue; // disabled at load-time
     if (typeof plugin.init === 'function') {
       try { plugin.init(context); }
       catch (err) { log.error(`[Plugins] Init error in ${plugin.id}:`, err.message); }
@@ -118,6 +216,7 @@ function initPlugins(context) {
 function getPluginCommands() {
   const out = [];
   for (const plugin of _plugins) {
+    if (_disabled.has(plugin.id)) continue; // issue #39
     const list = plugin.commands
       ? (Array.isArray(plugin.commands) ? plugin.commands : [plugin.commands])
       : plugin.command
@@ -136,6 +235,7 @@ function getPluginCommands() {
  */
 async function handlePluginInteraction(interaction) {
   for (const plugin of _plugins) {
+    if (_disabled.has(plugin.id)) continue; // issue #39
     // Collect all command names this plugin owns
     const list = plugin.commands
       ? (Array.isArray(plugin.commands) ? plugin.commands : [plugin.commands])
@@ -176,6 +276,7 @@ async function runPipeline(msg) {
   const sideEffects = [];
 
   for (const plugin of _plugins) {
+    if (_disabled.has(plugin.id)) continue; // issue #39
     if (typeof plugin.processMessage !== 'function') continue;
 
     let result;
@@ -218,7 +319,9 @@ let _chatReply = { twitch: null, youtube: null };
  */
 function setChatReply(chatReply) {
   _chatReply = chatReply;
+  _lastChatReply = chatReply; // issue #39: replayed on re-enable
   for (const plugin of _plugins) {
+    if (_disabled.has(plugin.id)) continue; // issue #39
     if (typeof plugin.onChatReady === 'function') {
       try { plugin.onChatReady(chatReply); }
       catch (err) { log.error(`[Plugins] onChatReady error in ${plugin.id}:`, err.message); }
@@ -260,6 +363,7 @@ function _mapOption(o) {
 function getPluginCommandsMeta() {
   const out = [];
   for (const plugin of _plugins) {
+    if (_disabled.has(plugin.id)) continue; // issue #39
     const list = plugin.commands
       ? (Array.isArray(plugin.commands) ? plugin.commands : [plugin.commands])
       : plugin.command
@@ -348,4 +452,6 @@ module.exports = {
   loadPlugins, initPlugins, getPluginCommands, getPluginCommandsMeta,
   handlePluginInteraction, dispatchPluginCommand,
   runPipeline, setChatReply, getChatReply, getMessageOverlay,
+  // Runtime enable/disable (issue #39)
+  isPluginDisabled, setPluginEnabled, listPlugins,
 };

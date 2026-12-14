@@ -95,6 +95,27 @@ const _tiers = new Map();
 
 let _saveTimer = null;
 
+// ─── Change notification (issue #37) ─────────────────────────────────────────
+// Display surfaces (the sub-wheel overlay) want to refresh the moment the
+// tier table changes. recordTier/clearTier fire these listeners; the
+// sub-wheel also polls listMembers() as a self-healing safety net.
+
+/** @type {Array<() => void>} */
+const _membersChangedListeners = [];
+
+/** Subscribe to tier-table changes: fn() (no args — pull listMembers()). */
+function onMembersChanged(fn) {
+  if (typeof fn === 'function') _membersChangedListeners.push(fn);
+}
+
+/** Run every listener; listener errors are logged, never fatal. */
+function _fireMembersChanged() {
+  for (const fn of _membersChangedListeners) {
+    try { fn(); }
+    catch (err) { log.error('[member-tiers] members-changed listener failed:', err.message); }
+  }
+}
+
 // ─── Persistence ──────────────────────────────────────────────────────────────
 
 /** Persist tier table to disk (debounced — batches rapid changes). */
@@ -218,6 +239,7 @@ function recordTier(username, tier, platform, source = 'chat') {
   });
   if (!prev || prev.tier !== t || prev.platform !== platform) {
     log.info(`[member-tiers] ${key} → tier ${t} (${platform}, ${source})`);
+    _fireMembersChanged();
   }
   _scheduleSave();
   return true;
@@ -234,6 +256,7 @@ function clearTier(username) {
   _tiers.delete(key);
   _scheduleSave();
   log.info(`[member-tiers] ${key} — membership no longer observed, cleared`);
+  _fireMembersChanged();
   return true;
 }
 
@@ -245,6 +268,24 @@ function clearTier(username) {
  */
 function getTier(username) {
   return _tiers.get(String(username ?? '').toLowerCase().trim())?.tier ?? 0;
+}
+
+/**
+ * Every current member/sub, for listing surfaces (issue #37 sub wheel).
+ * Records keep their stored casing (keys are lowercased usernames) and are
+ * sorted by tier (desc), then by name for a stable render order.
+ * @returns {Array<{ username: string, tier: 1|2|3, platform: 'twitch'|'youtube', since: number, source: string }>}
+ */
+function listMembers() {
+  return [..._tiers.entries()]
+    .map(([username, entry]) => ({
+      username,
+      tier:     entry.tier,
+      platform: entry.platform,
+      since:    entry.since,
+      source:   entry.source,
+    }))
+    .sort((a, b) => b.tier - a.tier || a.username.localeCompare(b.username));
 }
 
 /**
@@ -394,6 +435,7 @@ function init(context) {
       }
       _tiers.delete(oldLower);
       _scheduleSave();
+      _fireMembersChanged();
       log.info(`[member-tiers] Tier row migrated on rename: ${oldLower} → ${newLower}`);
     });
   } catch { /* yt-identity unavailable — renames start fresh rows */ }
@@ -403,7 +445,7 @@ function init(context) {
   // is a plain pub-sub, every handler sees every donation).
   const q = context?.queue ?? require('../../queue');
   if (q?.onDonation) {
-    q.onDonation(onDonation);
+    q.onDonation(onDonation, 'member-tiers');
   }
 }
 
@@ -416,6 +458,8 @@ module.exports = {
 
   // Public API for other plugins / surfaces
   getTier,
+  listMembers,
+  onMembersChanged,
   recordTier,
   clearTier,
   multiplierFor,

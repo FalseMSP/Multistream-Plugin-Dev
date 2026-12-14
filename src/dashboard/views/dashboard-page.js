@@ -54,6 +54,20 @@ function buildDashboardPage() {
     ...(typeof discord.getPluginCommandsMeta === 'function' ? discord.getPluginCommandsMeta() : []),
   ];
 
+  // Chat commands (issue #38): the !commands registry from commands-list —
+  // the catalog shows them alongside slash commands so nothing requires
+  // memorization anymore. Registry may be absent early in tests — degrade.
+  let chatCommandsMeta = [];
+  try {
+    const registry = require('../../plugins/commands-list');
+    chatCommandsMeta = (registry.getCommands?.() ?? []).map(c => ({
+      trigger:  c.type === 'regex' ? '/' + c.pattern + '/' : '!' + c.trigger,
+      response: c.response,
+      type:     c.type,
+      platform: c.platform,
+    }));
+  } catch { /* commands-list not loaded yet */ }
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -637,6 +651,59 @@ function buildDashboardPage() {
   .cmd-ac-item:hover, .cmd-ac-item.active { background: var(--accent-lo); color: var(--text); }
   .cmd-ac-name  { color: var(--accent); font-weight: 700; white-space: nowrap; }
   .cmd-ac-desc  { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* ── Command catalog (issue #38) ── */
+  .cmd-browse-btn {
+    padding: 6px 12px; background: var(--surface2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 4px; font-size: 11px;
+    font-weight: 600; cursor: pointer; font-family: inherit; align-self: flex-end;
+    transition: border-color 0.15s, background 0.15s; white-space: nowrap;
+  }
+  .cmd-browse-btn:hover { border-color: var(--accent); background: var(--accent-lo); }
+  .cmd-catalog {
+    position: fixed; inset: 0; z-index: 10000; display: none;
+    background: rgba(0,0,0,0.6); backdrop-filter: blur(2px);
+    align-items: flex-start; justify-content: center; padding: 6vh 16px;
+  }
+  .cmd-catalog.open { display: flex; }
+  .cmd-catalog-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    max-width: 860px; width: 100%; max-height: 82vh; display: flex; flex-direction: column;
+    box-shadow: 0 24px 80px rgba(0,0,0,0.6);
+  }
+  .cmd-catalog-head {
+    display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .cmd-catalog-title { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); }
+  .cmd-catalog-sub { font-size: 11px; color: var(--muted); }
+  .cmd-catalog-close {
+    margin-left: auto; background: none; border: none; color: var(--muted);
+    font-size: 18px; cursor: pointer; padding: 2px 8px; line-height: 1;
+  }
+  .cmd-catalog-close:hover { color: var(--text); }
+  .cmd-catalog-filter {
+    width: 220px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+    color: var(--text); font-size: 12px; padding: 6px 10px; outline: none;
+    font-family: var(--mono);
+  }
+  .cmd-catalog-filter:focus { border-color: var(--accent); }
+  .cmd-catalog-list { overflow-y: auto; padding: 8px 10px; }
+  .cmd-cat-group { padding: 10px 8px 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+  .cmd-cat-item {
+    display: flex; align-items: baseline; gap: 10px; padding: 7px 8px;
+    border-radius: 4px; cursor: pointer; font-size: 12px;
+  }
+  .cmd-cat-item:hover { background: var(--accent-lo); }
+  .cmd-cat-token { font-family: var(--mono); color: var(--accent); font-weight: 700; white-space: nowrap; }
+  .cmd-cat-desc  { color: var(--muted); font-size: 11px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmd-cat-usage { font-family: var(--mono); color: var(--text); font-size: 11px; opacity: .85; white-space: nowrap; }
+  .cmd-cat-required { color: var(--accent); font-weight: 700; }
+  .cmd-hint {
+    font-size: 11px; color: var(--muted); font-family: var(--mono);
+    min-height: 14px; padding: 0 2px;
+  }
+  .cmd-hint b { color: var(--text); font-weight: 600; }
+  .cmd-hint .did-you-mean { color: var(--accent); cursor: pointer; text-decoration: underline; }
   /* ── Moderation history rows (Mod tab) ── */
   .mod-row { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.45; }
   .mod-row:last-child { border-bottom: none; }
@@ -808,11 +875,13 @@ function buildDashboardPage() {
       <div class="cmd-row">
         <div class="cmd-field">
           <label for="cmd-input">Command</label>
-          <input class="cmd-input wide" id="cmd-input" type="text" placeholder="e.g. /ban or /queue list" autocomplete="off" spellcheck="false">
+          <input class="cmd-input wide" id="cmd-input" type="text" placeholder="type /, pick from the list, or hit Browse" autocomplete="off" spellcheck="false">
         </div>
         <div class="cmd-field" id="cmd-dynamic-fields"></div>
+        <button class="cmd-browse-btn" id="cmd-browse" title="Browse every available command (issue #38)">📖 Browse</button>
         <button class="cmd-submit" id="cmd-submit">Run</button>
       </div>
+      <div class="cmd-hint" id="cmd-hint"></div>
       <div class="cmd-result-bar" id="cmd-result"></div>
     </div>
   </div>
@@ -860,11 +929,25 @@ function buildDashboardPage() {
 <!-- Autocomplete portal (top-level to avoid clipping) -->
 <div class="cmd-autocomplete" id="cmd-autocomplete"></div>
 
+<!-- Command catalog overlay (issue #38: no more pure memorization) -->
+<div class="cmd-catalog" id="cmd-catalog">
+  <div class="cmd-catalog-card">
+    <div class="cmd-catalog-head">
+      <span class="cmd-catalog-title">Commands</span>
+      <span class="cmd-catalog-sub" id="cmd-catalog-sub"></span>
+      <input class="cmd-catalog-filter" id="cmd-catalog-filter" type="text" placeholder="filter commands…" autocomplete="off" spellcheck="false">
+      <button class="cmd-catalog-close" id="cmd-catalog-close" title="Close">×</button>
+    </div>
+    <div class="cmd-catalog-list" id="cmd-catalog-list"></div>
+  </div>
+</div>
+
 <script>
 (function () {
   const WIDGETS     = ${_safeJsonLiteral(widgetMeta)};
   const initialData = ${_safeJsonLiteral(initialData)};
   const ALL_COMMANDS = ${_safeJsonLiteral(allCommandsMeta)};
+  const CHAT_COMMANDS = ${_safeJsonLiteral(chatCommandsMeta)};
 
   // Compile render functions
   const renderers = {};
@@ -2471,6 +2554,167 @@ ${collisionBrowserJs()}
   document.addEventListener('click', (e) => {
     if (!cmdInput.contains(e.target) && !cmdAC.contains(e.target)) acClose();
   });
+
+  // ── Robustness + friendliness (issue #38) ────────────────────────────────
+  // No more pure memorization: a browsable catalog of EVERY command, a live
+  // usage hint under the input, and "did you mean" fuzzy suggestions for
+  // near-misses instead of a silent no-op.
+
+  const cmdHint    = document.getElementById('cmd-hint');
+  const cmdBrowse  = document.getElementById('cmd-browse');
+  const catalog    = document.getElementById('cmd-catalog');
+  const catFilter  = document.getElementById('cmd-catalog-filter');
+  const catList    = document.getElementById('cmd-catalog-list');
+  const catSub     = document.getElementById('cmd-catalog-sub');
+  const catClose   = document.getElementById('cmd-catalog-close');
+
+  function _usageTokens(item) {
+    if (!item) return '';
+    const opts = item.leafOptions ?? [];
+    const parts = [];
+    for (const o of opts) {
+      parts.push(o.required ? ('<' + o.name + '>') : ('[' + o.name + ']'));
+    }
+    return (parts.length ? ' ' : '') + parts.join(' ');
+  }
+
+  function _updateHint() {
+    const val = (cmdInput.value ?? '').trim();
+    if (!val) {
+      cmdHint.innerHTML = 'type <b>/</b> to list commands — or <b>📖 Browse</b> for the full catalog';
+      return;
+    }
+    if (_currentItem) {
+      cmdHint.innerHTML = '<b>' + esc(_currentItem.token) + '</b>' +
+        esc(_usageTokens(_currentItem)) +
+        ' — ' + esc(_currentItem.description || 'runs ' + _currentItem.name);
+      return;
+    }
+    // No exact command: fuzzy-suggest
+    const lower = (val.startsWith('/') ? val : '/' + val).toLowerCase();
+    const starts = acItems.filter(i => i.token.toLowerCase().startsWith(lower));
+    const suggestion = starts.length
+      ? starts
+      : acItems.filter(i => {
+          const t = i.token.toLowerCase();
+          // token contains ALL typed words, any order
+          return lower.split(/[\\s/]+/).filter(Boolean).every(w => t.includes(w));
+        });
+    if (suggestion.length) {
+      cmdHint.innerHTML = 'did you mean ' +
+        suggestion.slice(0, 3).map(i =>
+          '<span class="did-you-mean" data-token="' + esc(i.token) + '">' + esc(i.token) + '</span>'
+        ).join(' · ') + ' ?';
+      cmdHint.querySelectorAll('.did-you-mean').forEach((el) => {
+        el.addEventListener('click', () => {
+          const item = acItems.find(i => i.token === el.getAttribute('data-token'));
+          if (item) selectItem(item);
+          _updateHint();
+        });
+      });
+    } else {
+      cmdHint.innerHTML = 'no command matches <b>' + esc(val) + '</b> — try <b>📖 Browse</b>';
+    }
+  }
+
+  // ── Catalog overlay ──────────────────────────────────────────────────────
+  function _catalogGroups(filter) {
+    const q = (filter ?? '').toLowerCase().replace(/^[/]/, '');
+    const groups = new Map(); // pluginId → items
+    for (const cmd of ALL_COMMANDS) {
+      const hasSubs = cmd.options.some(o => o.type === OPT_SUB || o.type === OPT_SUB_GROUP);
+      const items = [];
+      if (!hasSubs) {
+        items.push({ token: '/' + cmd.name, description: cmd.description,
+                     leafOptions: cmd.options, subcommand: null, name: cmd.name,
+                     subcommandGroup: null });
+      } else {
+        for (const opt of cmd.options) {
+          if (opt.type === OPT_SUB) {
+            items.push({ token: '/' + cmd.name + ' ' + opt.name, description: opt.description,
+                         leafOptions: opt.options ?? [], name: cmd.name,
+                         subcommand: opt.name, subcommandGroup: null });
+          } else if (opt.type === OPT_SUB_GROUP) {
+            for (const sub of (opt.options ?? [])) {
+              items.push({ token: '/' + cmd.name + ' ' + opt.name + ' ' + sub.name,
+                           description: sub.description, leafOptions: sub.options ?? [],
+                           name: cmd.name, subcommand: sub.name, subcommandGroup: opt.name });
+            }
+          }
+        }
+      }
+      const key = cmd.pluginId || 'core';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(...items);
+    }
+    // Filter inside each group
+    for (const [key, items] of groups) {
+      if (!q) continue;
+      groups.set(key, items.filter(i =>
+        (i.token + ' ' + (i.description ?? '')).toLowerCase().includes(q)));
+    }
+    const out = [...groups.entries()].filter(([, items]) => items.length);
+
+    // Chat commands (issue #38) — shown as their own group at the top.
+    const chat = (CHAT_COMMANDS || [])
+      .filter(c => !q || (c.trigger + ' ' + (c.response ?? '')).toLowerCase().includes(q))
+      .map(c => ({ ...c, isChat: true }));
+    if (chat.length) out.unshift(['chat (!) — viewers type these in chat', chat]);
+    return out;
+  }
+
+  function _renderCatalog() {
+    const groups = _catalogGroups(catFilter.value);
+    const total = groups.reduce((n, [, items]) => n + items.length, 0);
+    catSub.textContent = total + ' command' + (total === 1 ? '' : 's');
+    let html = '';
+    for (const [group, items] of groups) {
+      html += '<div class="cmd-cat-group">' + esc(group) + '</div>';
+      for (const i of items) {
+        if (i.isChat) {
+          html += '<div class="cmd-cat-item" style="cursor:default;opacity:.85">' +
+            '<span class="cmd-cat-token">' + esc(i.trigger) + '</span>' +
+            '<span class="cmd-cat-desc">' + esc(i.response ?? '') + '</span>' +
+            '<span class="cmd-cat-usage">' + esc(i.platform || 'both platforms') + '</span></div>';
+        } else {
+          html += '<div class="cmd-cat-item" data-token="' + esc(i.token) + '">' +
+            '<span class="cmd-cat-token">' + esc(i.token) + '</span>' +
+            '<span class="cmd-cat-desc">' + esc(i.description ?? '') + '</span>' +
+            '<span class="cmd-cat-usage">' + esc(_usageTokens(i)) + '</span></div>';
+        }
+      }
+    }
+    catList.innerHTML = html || '<div style="padding:20px;color:var(--muted);font-size:12px">nothing matches that filter</div>';
+    catList.querySelectorAll('.cmd-cat-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const token = el.getAttribute('data-token');
+        const item = acItems.find(i => i.token === token);
+        if (item) { selectItem(item); closeCatalog(); }
+      });
+    });
+  }
+
+  function openCatalog() { catalog.classList.add('open'); catFilter.value = ''; _renderCatalog(); catFilter.focus(); }
+  function closeCatalog() { catalog.classList.remove('open'); cmdInput.focus(); }
+
+  cmdBrowse.addEventListener('click', openCatalog);
+  catClose.addEventListener('click', closeCatalog);
+  catalog.addEventListener('click', (e) => { if (e.target === catalog) closeCatalog(); });
+  catFilter.addEventListener('input', _renderCatalog);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && catalog.classList.contains('open')) closeCatalog();
+    if (e.key === '/' && !catalog.classList.contains('open') &&
+        !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+      e.preventDefault(); cmdInput.focus(); cmdInput.value = '/'; cmdInput.dispatchEvent(new Event('input'));
+    }
+  });
+
+  // Live hint refresh on every input change (after the exact-match branch so
+  // _currentItem is settled for this keystroke) and on selection.
+  const _origSelectItem = selectItem;
+  selectItem = function (item) { _origSelectItem(item); _updateHint(); };
+  cmdInput.addEventListener('input', () => setTimeout(_updateHint, 0));
+  _updateHint();
 
   // ── Dynamic fields ───────────────────────────────────────────────────────
 

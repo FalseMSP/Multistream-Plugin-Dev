@@ -635,7 +635,7 @@ function init(context) {
       _grantDonationXp(
         donation.platform, 'bits', donation.username, _bitsToXp(donation.amount)
       );
-    });
+    }, 'leveling');
   }
 
   // ── Watch XP tick ──────────────────────────────────────────────────────────

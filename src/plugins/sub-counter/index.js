@@ -455,7 +455,7 @@ function init(context) {
         }
         return;
       }
-    });
+    }, 'sub-counter');
   }
 
   // Fetch both counts and do initial renames once Discord is ready.

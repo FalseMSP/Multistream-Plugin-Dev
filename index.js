@@ -14,7 +14,15 @@
 
 'use strict';
 require('dotenv').config();
-const { startDiscordBot } = require('./src/discord');
+
+// ── Issue #36: Discord is now a plugin ─────────────────────────────────────
+// This must run BEFORE any plugin file is required: plugins do a top-level
+// require('discord.js') for command builders. When discord.js is not
+// installed, the hook redirects those requires to a builder shim so the
+// plugin pipeline (and the whole bot) still boots.
+require('./src/plugins/discord/hook').ensureDiscordShim();
+
+const discordModule      = require('./src/discord'); // dependency-free façade
 const twitchModule        = require('./src/twitch');
 const ytModule            = require('./src/youtube');
 const { startWebSub }     = require('./src/websub');
@@ -51,11 +59,11 @@ async function main() {
   //    once we have the full runtime context to hand them.
   plugins.loadPlugins();
 
-  // 2. Start Discord bot (loads slash commands, sets up interaction router).
-  //    Note: startDiscordBot no longer calls plugins.initPlugins() itself —
-  //    we do that explicitly below with the full context so plugins get
-  //    queue + twitch + youtube + discord.client in a single init pass.
-  const discord = await startDiscordBot();
+  // 2. Discord façade (issue #36): the core module is dependency-free; the
+  //    real Discord handling lives in the src/plugins/discord plugin and
+  //    attaches to this façade during initPlugins() below when discord.js
+  //    is installed. startDiscordBot() returns the façade immediately.
+  const discord = await discordModule.startDiscordBot();
 
   // 2b. Initialise plugins ONCE with the full runtime context. This is the
   //     only init pass — no duplicate "first init without queue" anymore,
@@ -63,6 +71,9 @@ async function main() {
   //     warnings in gacha / sfx / event-feed / stream-events / pull-fragment.
   //     context.streamInfo exposes the active game + live viewer state from
   //     Twitch (see src/stream-info.js) to every plugin that wants it.
+  //     The discord plugin (issue #36) attaches its api — webhooks, bot
+  //     client, slash-command registration — to the façade here, exactly
+  //     like every other plugin; it no-ops when discord.js isn't installed.
   plugins.initPlugins({
     discord,
     queue,
@@ -236,7 +247,7 @@ async function main() {
       thirdPartyEmotes,
     );
     dashboard.pushChatMessage({ ...rest, segments });
-  });
+  }, 'core');
 
   // Author self-deletes (issue #24): strike the one message on the dashboard,
   // drop it from the overlay — no ban mark.
@@ -249,8 +260,8 @@ async function main() {
     // Mirror redeems into the external pull API (GET /api/redeems).
     try { pushExternalRedeem(redeem); } catch (e) { log.error('[external-api] pushExternalRedeem:', e.message); }
     discord.sendRedeem(redeem);
-  });
-  queue.onDonation((donation) => discord.sendDonation(donation));
+  }, 'core');
+  queue.onDonation((donation) => discord.sendDonation(donation), 'core');
 
   // 4. Wire mod action handlers: Discord /ban /vip → Twitch & YouTube
   discord.onModAction('ban', async (platform, username, reason) => {

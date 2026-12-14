@@ -107,7 +107,7 @@ function init(context) {
       const user  = redeem.username ?? redeem.user ?? 'someone';
       if (redeem._fromGacha) return; // skip synthetic gacha redeems — noise
       _push('redeem', user, title);
-    });
+    }, 'event-feed');
   }
 
   // Bits / subs / follows / likes / etc.
@@ -142,7 +142,7 @@ function init(context) {
           break;
         }
       }
-    });
+    }, 'event-feed');
   }
 
   log.info('[event-feed] Plugin loaded.');

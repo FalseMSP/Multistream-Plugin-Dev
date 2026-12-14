@@ -219,7 +219,7 @@ function init(context) {
       }
       log.debug('[stream-events] Unhandled Twitch donation type:', JSON.stringify(donation));
     }
-  });
+  }, 'stream-events');
 
   // ── queue.onRedeem — Twitch channel point redemptions ────────────────────
 
@@ -228,7 +228,7 @@ function init(context) {
     _push({ type: 'redeem', platform: 'twitch', username, ts: _ts(),
       label: `redeemed: ${title ?? 'channel points'}`,
       detail: input || null });
-  });
+  }, 'stream-events');
 
   // ── queue.onMessage — YouTube events + Twitch raid/watch-streak ──────────
   //
@@ -299,7 +299,7 @@ function init(context) {
         detail: null });
       return;
     }
-  });
+  }, 'stream-events');
 
   _notify();
 }

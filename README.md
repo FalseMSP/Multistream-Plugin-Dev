@@ -30,7 +30,11 @@ Current inbuilt plugins:
 npm install
 ```
 
-Requires Node.js 18+.
+Requires Node.js 18+. discord.js is an **optional** dependency (issue #36):
+the bot runs fine without it — overlays, dashboard, chat pipelines and
+dashboard-dispatched moderation all work; only Discord embeds and slash
+commands need it. If `npm install` skipped it (e.g. platform mismatch) and
+you want Discord mirroring, `npm install discord.js` and restart.
 
 ### 2. Configure environment
 
@@ -109,11 +113,66 @@ Twitch IRC (tmi.js)
   └─ channel point redeems ──────────┤
                                      │
 YouTube (masterchat)                 ▼
-  └─ WebSub trigger ──► queue ──► Discord webhooks
-  └─ polling fallback ──┘        • chat-feed   (purple/red/gold embeds)
+  └─ WebSub trigger ──► queue ──► Discord webhooks   (optional — plugin)
+  └─ polling fallback ─┘        • chat-feed   (purple/red/gold embeds)
                                  • redeem-feed (gold embeds)
 
-Discord bot (discord.js)
+Discord bot (discord.js — OPTIONAL, see "Discord as a plugin" below)
   └─ /ban /vip /unvip ──► Twitch Helix API
                       └──► YouTube Data API (OAuth required)
+
+src/plugins/                                   Overlays (port 2999)
+  └─ discord: all Discord handling             • /sub-wheel — scrolling wheel
+     (bot client, webhooks, slash                of every current sub/member
+      commands) — activates only when              (t2 red, t3 rainbow)
+      discord.js is installed                     • /onscreen-text, /yt_chat, …
 ```
+
+### Discord as a plugin (issue #36)
+
+All Discord handling lives in `src/plugins/discord/` — a standard plugin,
+exactly like the rest of the architecture. The core has **zero** dependency
+on discord.js: `src/discord.js` is a dependency-free façade, and the discord
+plugin attaches its api (webhooks, bot client, slash-command registration) to
+that façade during the normal `initPlugins()` boot pass — but only when
+discord.js is installed. Without it the bot runs everything else: overlays,
+dashboard, chat pipelines, and even dashboard-dispatched moderation
+(`/ban` etc. act on Twitch/YouTube directly, no Discord involved). Plugins
+that build slash commands at load time keep working too:
+`src/plugins/discord/hook.js` redirects `require('discord.js')` to a
+builder-accurate shim (`shim.js`) when the real package is missing —
+verified byte-identical `toJSON()` across every plugin command. Install
+discord.js and restart to bring embeds and slash commands back.
+
+### Plugin map + one-click toggles (issue #39)
+
+The dashboard's **Plugin Map** widget shows every plugin and how it
+interacts with the rest — a live pipeline graph built from real wiring
+(queue listeners, message-pipeline order, the points bridge, slash-command
+ownership) — and every node carries an enable/disable button. Toggling
+persists to `src/plugins/plugins.json` and takes effect immediately:
+disabled plugins are bypassed by the message pipeline, slash-command
+dispatch and the metadata catalogs; re-enabling replays their init.
+
+### Command discovery (issue #38)
+
+Nothing requires memorizing commands anymore. The dashboard's `/ Commands`
+panel has a **Browse** button opening a catalog of every slash command
+(grouped by plugin, with usage like `/ban <user> [reason] [platform]`)
+**and every `!` chat command** with its response text. The inline hint
+under the input shows live usage for the selected command and offers
+"did you mean …?" suggestions for near-misses; pressing `/` anywhere
+focuses the panel.
+
+### Super chats pull gacha (issue #40)
+
+A YouTube Super Chat (or Super Sticker) at or above the Twitch **"Gacha
+Pull" Power-up price** triggers one premium gacha pull — below it, no pull.
+The threshold is not hardcoded: every real Power-up redemption reports its
+bits cost through Twitch EventSub, the bot remembers the per-pull price
+(counted variants like "Gacha Pull (x16)" divide down), and the super-chat
+threshold is that price at the $0.01/bit streamer payout. Reprice the
+Power-up and the next redemption moves the threshold — no restart needed
+(the price also persists across restarts). Until Twitch reports a price the
+documented 160-bit default applies, i.e. **$1.60**.
+

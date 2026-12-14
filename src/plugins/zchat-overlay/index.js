@@ -801,7 +801,7 @@ function init(context) {
     if (platform === 'twitch') {
       pushMessage('twitch', username, message, color, emotes || undefined, undefined, thirdPartyEmotes, level, levelColor, sourceId, memberTier, memberIsMod, memberIsVerified, paid, memberIsFounder, memberIsBroadcaster);
     }
-  });
+  }, 'zchat-overlay');
 }
 
 module.exports = {

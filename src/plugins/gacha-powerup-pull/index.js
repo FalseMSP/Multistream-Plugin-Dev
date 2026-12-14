@@ -40,6 +40,7 @@
 const log          = require('../../logger');
 const { normaliseRedeemTitle } = require('../../queue'); // shared [YT]-strip helper (review W3)
 const premiumRoll  = require('../premium-roll');
+const powerupPrice = require('../gacha-shared/powerup-price'); // issue #40: learn the Power-up's bits price
 
 // ─── Title matching ──────────────────────────────────────────────────────────
 //
@@ -168,6 +169,12 @@ function init(context) {
       `(count=${count}, matched via ${matchedAs}).`
     );
 
+    // Learn the Power-up's real bits price (issue #40): redeem.cost carries
+    // event.custom_power_up.bits from the EventSub payload. Counted variants
+    // ("Gacha Pull (x16)") divide down to a per-pull price. The gacha
+    // plugin's super-chat threshold follows whatever this observes.
+    if (redeem.cost) powerupPrice.recordPullPrice(redeem.cost, count);
+
     // NOTE: We intentionally do NOT send a chat announcement here.
     // The overlay animation IS the announcement — sending chat text on
     // every power-up redemption spammed chat. Just log + hand off to
@@ -178,7 +185,7 @@ function init(context) {
     // reveal (auto-split into batches of 25 by gacha.triggerGridPull).
     // delayMs=1500 keeps the historical pacing.
     premiumRoll.triggerPremiumPull(user, { count, delayMs: 1500 });
-  });
+  }, 'gacha-powerup-pull');
 
   log.info('[gacha-powerup-pull] Loaded — listening for "Gacha Pull" Power-ups (incl. counted variants like "Gacha Pull (x16)") → routes through premium-roll.');
 }

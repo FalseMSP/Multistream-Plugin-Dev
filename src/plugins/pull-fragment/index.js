@@ -185,7 +185,7 @@ function init(context) {
   const q = context.queue;
 
   if (typeof q?.onRedeem === 'function') {
-    q.onRedeem(_onRedeem);
+    q.onRedeem(_onRedeem, 'pull-fragment');
   } else {
     log.warn('[pull-fragment] context.queue not available — fragment detection disabled');
   }

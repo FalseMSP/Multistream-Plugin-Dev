@@ -322,7 +322,7 @@ function init(context) {
         log.info(`[tnt-tracker] Twitch subgift x${qty}: ${username} → +${TNT_PER_EVENT * qty} TNT`);
         addTnt(TNT_PER_EVENT * qty);
       }
-    });
+    }, 'tnt-tracker');
   }
 
   // FIX: YouTube WebSub pushes video notifications via yt.triggerVideo() which
@@ -360,7 +360,7 @@ function init(context) {
       // Safety net: log any other YouTube event shape so the type string is
       // visible in your logs and you can add it above if needed.
       log.debug('[tnt-tracker] Unhandled YouTube message shape:', JSON.stringify(msg));
-    });
+    }, 'tnt-tracker');
   }
 }
 

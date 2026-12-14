@@ -269,7 +269,7 @@ function init(context) {
         log.info(`[budgetgacha] Premium pull via redeem for ${user}`);
         triggerPull({ user, isPremium: true });
       }
-    });
+    }, 'gacha-at-home');
   } else {
     log.warn('[budgetgacha] context.queue.onRedeem not available — redeem triggers disabled');
   }
@@ -283,7 +283,7 @@ function init(context) {
         log.info(`[budgetgacha] Twitch follow from ${user} → 1 standard pull`);
         triggerPull({ user, isPremium: false });
       }
-    });
+    }, 'gacha-at-home');
   } else {
     log.warn('[budgetgacha] context.queue.onDonation not available — Twitch follow triggers disabled');
   }

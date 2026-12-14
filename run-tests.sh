@@ -33,8 +33,12 @@ restore() {
 trap restore EXIT
 
 pass=0; fail=0; failed=()
+# --require preloads the discord.js shim hook (issue #36): test processes
+# that load plugins directly must survive discord.js NOT being installed,
+# exactly like production boot. No-op when the real package is present.
+NODE_ARGS="--require ./src/plugins/discord/hook.js"
 for t in test/*.test.js; do
-  if node "$t" > /tmp/t-out.txt 2>&1; then
+  if node $NODE_ARGS "$t" > /tmp/t-out.txt 2>&1; then
     pass=$((pass+1)); echo "PASS  $t"
   else
     fail=$((fail+1)); failed+=("$t"); echo "FAIL  $t"

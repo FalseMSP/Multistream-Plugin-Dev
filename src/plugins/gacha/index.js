@@ -275,6 +275,18 @@ const PREMIUM_REDEEM_TITLES  = ['gacha premium pull', 'gacha premium'];
 // (BITS_PER_PULL removed — plain bits cheers no longer trigger gacha pulls.
 //  Use custom Power-ups like "Gacha Pull" or "Gacha Pull (x16)" instead.)
 
+// YouTube Super Chat threshold for one premium pull (issue #40): NOT
+// hardcoded — it mirrors the real Twitch "Gacha Pull" Power-up price.
+// gacha-powerup-pull records every redemption's bits cost into
+// gacha-shared/powerup-price (per-pull for counted variants) and
+// thresholdUsd() converts it at the streamer's $0.01/bit payout rate.
+// Until Twitch reports a price the documented 160-bit default applies →
+// $1.60. Repricing the Power-up reprices the threshold on the next
+// redemption. Super chats (and Super Stickers — Google: "a type of Super
+// Chat message that displays an image") at or above the threshold trigger
+// the same premium pull the Power-up would.
+const { thresholdUsd: superchatThreshold } = require('../gacha-shared/powerup-price');
+
 // ─── Chat / redeem integration ────────────────────────────────────────────────
 
 let _chatReply = { twitch: null, youtube: null };
@@ -324,7 +336,7 @@ function init(context) {
         log.info(`[gacha] Premium pull via redeem for ${user}`);
         triggerPull({ user, isPremium: true });
       }
-    });
+    }, 'gacha');
   } else {
     log.warn('[gacha] context.queue.onRedeem not available — redeem triggers disabled');
   }
@@ -386,7 +398,7 @@ function init(context) {
         );
         triggerPull({ user, isPremium: true });
       }
-    });
+    }, 'gacha');
   } else {
     log.warn('[gacha] context.queue.onDonation not available — bits/sub triggers disabled');
   }
@@ -409,6 +421,36 @@ function init(context) {
 }
 
 async function processMessage(msg) {
+  // ── YouTube Super Chat ≥ Power-up price → 1 premium pull (issue #40) ──────
+  // YouTube's paid events flow through the chat pipeline as
+  // type:'superchat'/'supersticker' with a parsed { amount, currency }.
+  // The threshold comes from gacha-shared/powerup-price: whatever the
+  // Twitch "Gacha Pull" Power-up really costs (per-pull bits observed from
+  // live redemptions × the $0.01/bit streamer payout; 160 bits → $1.60
+  // until Twitch reports otherwise). A super chat at or above that pays
+  // at least as much as the Power-up, so it earns the same premium pull.
+  // Non-USD currencies compare on the amount as-is (one currency unit is
+  // treated as one dollar — the bot's own XP math already makes that
+  // simplification for super chats; EUR/GBP super chats sit within cents
+  // of USD at these amounts).
+  if (msg?.type === 'superchat' || msg?.type === 'supersticker') {
+    const value = parseFloat(String(msg.amount ?? '').replace(/[^0-9.]/g, ''));
+    // Evaluated per-event so a re-observed Power-up price takes effect
+    // immediately, no restart.
+    const threshold = superchatThreshold();
+    if (Number.isFinite(value) && value >= threshold) {
+      const user = msg.username ?? 'someone';
+      log.info(`[gacha] ${msg.type} of ${msg.amount} ${msg.currency ?? ''} from ${user} `
+             + `≥ $${threshold} (Twitch Gacha Pull Power-up price) → 1 premium pull`);
+      triggerPull({ user, isPremium: true });
+    } else if (Number.isFinite(value)) {
+      log.info(`[gacha] ${msg.type} of ${msg.amount} ${msg.currency ?? ''} from `
+             + `${msg.username ?? 'someone'} below the $${threshold} threshold — no pull`);
+    }
+    // Paid events are announcements, not chat — pass through untouched.
+    return { message: msg };
+  }
+
   // Manual mod trigger is intentionally disabled — but replying nothing
   // left mods typing !gacha with zero feedback (review W2). Answer with a
   // short explanation instead of silence.
@@ -435,4 +477,5 @@ module.exports = {
   MAX_GRID_SIZE, // exported so premium-roll can compute batch counts
   onResult,     // exported so gacha-results widget can subscribe to pulls
   LOOT_TABLE,   // exported so regression tests can assert owner-award flags (issue #23)
+  _machine: () => _machine, // test hook: the active pull machine (null before init)
 };

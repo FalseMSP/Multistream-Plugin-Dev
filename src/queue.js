@@ -62,33 +62,34 @@ function onMessageDelete(fn) {
  * Register a handler to be called for every chat message.
  * @param {(msg: { platform: string, username: string, message: string }) => void} fn
  */
-function onMessage(fn) {
+function onMessage(fn, owner) {
   if (typeof fn !== 'function') throw new TypeError('queue.onMessage: handler must be a function');
-  _messageHandlers.push(fn);
+  _messageHandlers.push({ fn, owner: owner ?? null }); // issue #39: owner tag for the plugin map
 }
 
 /**
  * Register a handler to be called for every channel point redemption.
  * @param {(redeem: { username: string, title: string, cost: number, input: string|null, timestamp: Date }) => void} fn
  */
-function onRedeem(fn) {
+function onRedeem(fn, owner) {
   if (typeof fn !== 'function') throw new TypeError('queue.onRedeem: handler must be a function');
-  _redeemHandlers.push(fn);
+  _redeemHandlers.push({ fn, owner: owner ?? null }); // issue #39: owner tag for the plugin map
 }
 
 /**
  * Register a handler to be called for every donation/sub/cheer event.
  * @param {(donation: object) => void} fn
  */
-function onDonation(fn) {
+function onDonation(fn, owner) {
   if (typeof fn !== 'function') throw new TypeError('queue.onDonation: handler must be a function');
-  _donationHandlers.push(fn);
+  _donationHandlers.push({ fn, owner: owner ?? null }); // issue #39: owner tag for the plugin map
 }
 
 // ── Dispatch helpers ──────────────────────────────────────────────────────
 
 function _dispatch(handlers, payload, label) {
-  for (const fn of handlers) {
+  for (const entry of handlers) {
+    const fn = typeof entry === 'function' ? entry : entry.fn; // issue #39: {fn, owner} records
     try {
       const result = fn(payload);
       if (result && typeof result.catch === 'function') {
@@ -253,4 +254,14 @@ module.exports = {
   // Helpers
   normaliseRedeemTitle,
   formatYtAmount,
+
+  // Introspection (issue #39 plugin map): every registered consumer with
+  // its owner tag, so the graph can show real wiring. Returns copies.
+  listHandlers() {
+    return {
+      message:   _messageHandlers.map(h => ({ owner: h.owner ?? null })),
+      redeem:    _redeemHandlers.map(h => ({ owner: h.owner ?? null })),
+      donation:  _donationHandlers.map(h => ({ owner: h.owner ?? null })),
+    };
+  },
 };

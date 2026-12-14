@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sub Wheel — current subs &amp; members</title>
+<style>
+  :root {
+    --bg: transparent;
+    --fg: #eaeaea;
+    --t1-color: #eaeaea;
+    --t2-color: #ff3f3f;
+    --divider: '·';
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    overflow: hidden;
+    font-family: 'Inter', 'Segoe UI', sans-serif;
+    color: var(--fg);
+  }
+
+  body { display: flex; align-items: center; height: 100vh; }
+
+  /* ── The wheel ────────────────────────────────────────────────────────────
+     A horizontal scrolling wheel: the full list slides right-to-left in a
+     seamless loop. The strip content is duplicated once so the keyframe can
+     translate -50% for a wrap without a visible jump. Height fills OBS
+     browser-source frames of any size; scale the font with vh so names stay
+     legible at typical 1920×~110 strip sizes. */
+
+  .wheel {
+    width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    padding: 1.2vh 0;
+  }
+
+  .strip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3.5vw;
+    padding-left: 3.5vw;
+    will-change: transform;
+    animation: wheel-scroll linear infinite;
+    animation-duration: var(--wheel-duration, 40s);
+  }
+
+  /* Seamless loop: two copies of the list, translate by exactly one copy. */
+  @keyframes wheel-scroll {
+    from { transform: translateX(0); }
+    to   { transform: translateX(-50%); }
+  }
+
+  /* A short strip would fly past too fast; an empty one shouldn't move at
+     all — duration is computed in JS from the member count (min 12s). */
+
+  .member {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6vw;
+    font-size: 3.2vh;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  }
+
+  .member .platform-dot {
+    font-size: 0.8em;
+  }
+
+  /* Tier 1 / plain — default look */
+  .t1 { color: var(--t1-color); }
+
+  /* Tier 2 — RED (issue #37 spec) */
+  .t2 {
+    color: var(--t2-color);
+    text-shadow: 0 0 1.4vh rgba(255, 63, 63, 0.55);
+  }
+
+  /* Tier 3 — RAINBOW (issue #37 spec): animated hue sweep per name, with a
+     per-name animation-delay so the band doesn't read as one flat gradient. */
+  .t3 {
+    color: #fff;
+    background: linear-gradient(90deg,
+      #ff5f5f, #ffb84d, #ffe74d, #5fff8f, #5fd9ff, #b95fff, #ff5fd4, #ff5f5f);
+    background-size: 400% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: rainbow-slide 6s linear infinite;
+  }
+
+  @keyframes rainbow-slide {
+    from { background-position: 0% 50%; }
+    to   { background-position: 400% 50%; }
+  }
+
+  /* Empty-state line */
+  .empty {
+    font-size: 2.6vh;
+    opacity: 0.75;
+    padding-left: 3.5vw;
+  }
+</style>
+</head>
+<body>
+  <div class="wheel" id="wheel">
+    <div class="empty" id="empty">no active subs yet — the wheel starts with the first sub/member</div>
+  </div>
+
+<script>
+(() => {
+  'use strict';
+
+  const wheel = document.getElementById('wheel');
+  const SSE_ID = 'sub-wheel';
+
+  let lastPayload = null;
+
+  function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+
+  /** Build one copy of the member strip. */
+  function renderMembers(members) {
+    return members.map(m => {
+      const plat = m.platform === 'youtube'
+        ? '<span class="platform-dot">🔴</span>'
+        : '<span class="platform-dot">🟣</span>';
+      return `<span class="member t${m.tier}">${plat}${esc(m.username)}</span>`;
+    }).join('<span class="member t1">·</span>');
+  }
+
+  function render(payload) {
+    if (!payload || !Array.isArray(payload.members)) return;
+    // Skip no-op re-renders (the 30 s safety-net re-push sends identical data).
+    const sig = JSON.stringify(payload.members) + ':' + payload.updatedAt;
+    if (sig === lastPayload) return;
+    lastPayload = sig;
+
+    if (!payload.members.length) {
+      wheel.innerHTML = '<div class="empty" id="empty">no active subs yet — the wheel starts with the first sub/member</div>';
+      return;
+    }
+
+    // Duplicate the strip so the -50% keyframe wraps seamlessly.
+    const one = renderMembers(payload.members);
+    // Duration scales with list length: ~3.5s per member, clamped 12–240s.
+    const dur = Math.min(240, Math.max(12, payload.members.length * 3.5));
+    wheel.innerHTML =
+      `<div class="strip" style="--wheel-duration:${dur}s">${one}<span class="member t1">·</span>${one}</div>`;
+  }
+
+  // ── SSE: live section updates (same protocol as every overlay page) ──────
+  function connectSSE() {
+    const es = new EventSource('/sse');
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'section' && msg.id === SSE_ID) render(msg.data);
+      } catch { /* malformed frame — ignore, next one will render */ }
+    };
+    es.onerror = () => { es.close(); setTimeout(connectSSE, 2000); }; // self-heal
+  }
+
+  // ── Initial state: fetch current section data once, then stream ───────────
+  fetch('/state/' + SSE_ID)
+    .then(r => r.json())
+    .then(render)
+    .catch(() => {})
+    .finally(connectSSE);
+})();
+</script>
+</body>
+</html>

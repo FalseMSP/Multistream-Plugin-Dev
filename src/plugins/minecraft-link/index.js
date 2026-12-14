@@ -221,8 +221,8 @@ function init(context) {
 
   // Subscribe to redeems + donations via the documented queue listener API.
   // This replaces the previous monkey-patch of context.sendRedeem / sendDonation.
-  _queue.onRedeem(_forwardRedeem);
-  _queue.onDonation(_forwardDonation);
+  _queue.onRedeem(_forwardRedeem, 'minecraft-link');
+  _queue.onDonation(_forwardDonation, 'minecraft-link');
   log.info('[minecraft-link] Redeem + donation forwarding subscribed via queue listeners ✅');
 }
 

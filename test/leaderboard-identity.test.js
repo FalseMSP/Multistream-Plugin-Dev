@@ -39,6 +39,12 @@ const IDENTITY_FILE = path.join(PLUG_DIR, 'yt-identity', 'yt-identity.json');
 const POINTS_FILE   = path.join(PLUG_DIR, '0yt-points', '.yt-points.json');
 const TIERS_FILE    = path.join(PLUG_DIR, 'member-tiers', 'member-tiers.json');
 
+// Streak fixture dates — RELATIVE to "now" so the session-start reset logic
+// ("gap > 1 day → streak reset") can never age these fixtures out.
+const _ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const TODAY     = _ymd(new Date());
+const PREV_DAY  = _ymd(new Date(Date.now() - 86_400_000));
+
 for (const f of [LEVELS_FILE, STREAKS_FILE, IDENTITY_FILE, POINTS_FILE, TIERS_FILE]) {
   try { fs.unlinkSync(f); } catch {}
 }
@@ -126,9 +132,9 @@ console.log('\n── #34: !streak command ──');
 test('!streak replies with own streak + position, and a hint when streakless', async () => {
   watchStreak._resetForTest();
   fs.writeFileSync(STREAKS_FILE, JSON.stringify({
-    'youtube:alice': { streak: 5, lastDate: '2026-12-09' },
-    'youtube:bob':   { streak: 3, lastDate: '2026-12-09' },
-    'twitch:alice':  { streak: 2, lastDate: '2026-12-09' },
+    'youtube:alice': { streak: 5, lastDate: TODAY },
+    'youtube:bob':   { streak: 3, lastDate: TODAY },
+    'twitch:alice':  { streak: 2, lastDate: TODAY },
   }, null, 2));
   watchStreak._reloadForTest();
 
@@ -153,7 +159,7 @@ test('!streak replies with own streak + position, and a hint when streakless', a
 test('!streak does not credit a streak day for the command message', async () => {
   watchStreak._resetForTest();
   fs.writeFileSync(STREAKS_FILE, JSON.stringify({
-    'youtube:carol': { streak: 9, lastDate: '2026-12-08' },
+    'youtube:carol': { streak: 9, lastDate: PREV_DAY },
   }, null, 2));
   watchStreak._reloadForTest();
   await watchStreak.processMessage({
@@ -221,8 +227,8 @@ test('watch-streak row migrates on rename (longer streak wins)', async () => {
   ytIdentity._resetForTest();
   watchStreak._resetForTest();
   fs.writeFileSync(STREAKS_FILE, JSON.stringify({
-    'youtube:reginald': { streak: 12, lastDate: '2026-12-09' },
-    'youtube:reginald iii': { streak: 4, lastDate: '2026-12-09' },
+    'youtube:reginald': { streak: 12, lastDate: TODAY },
+    'youtube:reginald iii': { streak: 4, lastDate: TODAY },
   }, null, 2));
   watchStreak._reloadForTest();
   watchStreak.init();                          // registers the migrator
