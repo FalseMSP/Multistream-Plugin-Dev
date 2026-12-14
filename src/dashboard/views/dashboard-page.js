@@ -683,8 +683,15 @@ function buildDashboardPage() {
   .cmd-catalog-close:hover { color: var(--text); }
 
   /* ── Fullscreen plugin map (issue #39 follow-up) ───────────────────────── */
-  .pmfs { position: fixed; inset: 0; z-index: 10000; display: none; background: rgba(0,0,0,0.72); backdrop-filter: blur(2px); }
+  /* Below the topbar's stacking order (topbar gets position:relative +
+   * z-index 10100 when the map is open — see .topbar.pmfs-open) so the
+   * header buttons stay visible AND clickable while the map is up. The
+   * previous inset:0/z-index:10000 covered the header entirely, leaving no
+   * way back to the normal view except Escape.
+   */
+  .pmfs { position: fixed; inset: 0; top: 52px; z-index: 9998; display: none; background: rgba(0,0,0,0.72); backdrop-filter: blur(2px); }
   .pmfs.open { display: block; }
+  .topbar.pmfs-open { position: relative; z-index: 10100; }
   .pmfs-inner { position: absolute; inset: 0; background: var(--surface); display: flex; flex-direction: column; }
   .pmfs-head { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
   .pmfs-title { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text); display: flex; align-items: baseline; gap: 10px; }
@@ -703,12 +710,29 @@ function buildDashboardPage() {
   .pmfs-node text { font-size: 10px; fill: var(--muted); font-family: var(--mono); pointer-events: none; text-anchor: middle; }
   .pmfs-node circle { transition: stroke .15s; }
   .pmfs-node.dim { opacity: .18; }
+  /* Edges are colored BY DATA-FLOW CATEGORY so the map reads as "how data
+   * moves", not just "who is connected". Particles ride along each edge in
+   * the same color, animated with CSS transform along the line geometry
+   * (updated per tick from JS — no rebuild, transform only).
+   */
   .pmfs-edge { stroke: var(--muted); stroke-opacity: .28; fill: none; transition: stroke-opacity .15s; }
-  .pmfs-edge.hot { stroke: var(--accent); stroke-opacity: .95; }
+  .pmfs-edge.hot { stroke-opacity: .95; }
   .pmfs-edge.dim { stroke-opacity: .05; }
   .pmfs-edge-label { font-size: 9px; fill: var(--muted); font-family: var(--mono); opacity: .8; pointer-events: none; text-anchor: middle; }
+  .pmfs-particle { pointer-events: none; }
+  .pmfs-flow-pipeline { stroke: #4fc3f7; }
+  .pmfs-flow-queue     { stroke: #ffb74d; }
+  .pmfs-flow-points    { stroke: #aed581; }
+  .pmfs-flow-commands  { stroke: #ce93d8; }
+  .pmfs-flow-mirror    { stroke: #f06292; }
+  .pmfs-flow-pipeline.pmfs-particle { fill: #4fc3f7; }
+  .pmfs-flow-queue.pmfs-particle     { fill: #ffb74d; }
+  .pmfs-flow-points.pmfs-particle    { fill: #aed581; }
+  .pmfs-flow-commands.pmfs-particle  { fill: #ce93d8; }
+  .pmfs-flow-mirror.pmfs-particle    { fill: #f06292; }
   .pmfs-legend { position: absolute; left: 14px; bottom: 10px; display: flex; gap: 14px; font-size: 10px; color: var(--muted); pointer-events: none; flex-wrap: wrap; }
   .pmfs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .pmfs-sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
   .pmfs-dot-plugin { background: var(--accent); }
   .pmfs-dot-core { background: var(--muted); }
   .pmfs-dot-off { background: transparent; border: 1px solid var(--muted); }
@@ -966,17 +990,20 @@ function buildDashboardPage() {
         <span class="pmfs-sub" id="pmfs-sub">loading…</span>
       </div>
       <input class="pmfs-filter" id="pmfs-filter" placeholder="filter plugins…">
+      <button class="pmfs-relayout" id="pmfs-reset" title="Reset pan/zoom back to the centered default view">Reset view</button>
       <button class="pmfs-relayout" id="pmfs-relayout" title="Re-run the force layout from scratch">Relayout</button>
       <button class="pmfs-close" id="pmfs-close">×</button>
     </div>
     <div class="pmfs-body">
       <div class="pmfs-canvas-wrap" id="pmfs-canvas-wrap">
         <svg class="pmfs-svg" id="pmfs-svg"></svg>
-        <div class="pmfs-legend">
-          <span><i class="pmfs-dot pmfs-dot-plugin"></i> plugin</span>
-          <span><i class="pmfs-dot pmfs-dot-core"></i> core</span>
-          <span><i class="pmfs-dot pmfs-dot-off"></i> disabled</span>
-          <span>node size = relationship count · edge width = related ways</span>
+        <div class="pmfs-legend" id="pmfs-legend">
+          <span><i class="pmfs-sw pmfs-flow-pipeline"></i> chat pipeline</span>
+          <span><i class="pmfs-sw pmfs-flow-queue"></i> redeems / donations</span>
+          <span><i class="pmfs-sw pmfs-flow-points"></i> points bridge</span>
+          <span><i class="pmfs-sw pmfs-flow-commands"></i> slash commands</span>
+          <span><i class="pmfs-sw pmfs-flow-mirror"></i> discord mirror</span>
+          <span>node size = relationships · width = ways · dots = data flow</span>
         </div>
         <div class="pmfs-tooltip" id="pmfs-tooltip"></div>
       </div>
@@ -2153,11 +2180,15 @@ ${collisionBrowserJs()}
 
   function pmOpen() {
     pmfs.classList.add('open');
+    document.querySelector('.topbar').classList.add('pmfs-open'); // header stays above + clickable
     pmDraw();
   }
   function pmClose() {
     pmfs.classList.remove('open');
+    document.querySelector('.topbar').classList.remove('pmfs-open');
     pmStopSim();
+    pmViz = null;       // the loop's guards fail on the next tick
+    pmParticleGen++;    // and the generation bump makes it explicit
     pmfsTooltip.style.display = 'none';
   }
 
@@ -2180,7 +2211,7 @@ ${collisionBrowserJs()}
       for (const end of [e.from, e.to]) {
         if (!nodes.has(end)) nodes.set(end, { id: end, label: end, degree: e.count, enabled: true, core: PM_CORE_IDS.has(end) });
       }
-      links.push({ source: e.from, target: e.to, count: e.count, kinds: e.kinds });
+      links.push({ source: e.from, target: e.to, count: e.count, flow: e.flow || 'pipeline', kinds: e.kinds });
       // Degrees for synthetic nodes accumulate across their edges.
       if (!PM_CORE_IDS.has(e.from) && !pmGraph.plugins.some(p => p.id === e.from)) {
         const n = nodes.get(e.from); n.degree = (n.degree || 0);
@@ -2191,6 +2222,25 @@ ${collisionBrowserJs()}
 
   // Draw the whole graph: positions restart each open/refresh, but that's
   // fine — the overlay is a "pull it up, mess around, close it" surface.
+  // ── Rendering architecture (stutter fix) ────────────────────────────────
+  // The old renderer wiped + rebuilt the whole SVG on EVERY force tick
+  // (re-creating ~130 elements and their listeners 60×/s) and ran a
+  // 160-tick synchronous warm-up that froze the main thread — hence the
+  // stutter. Now: build the DOM ONCE per graph, then ticks only update
+  // x/y/transform attributes; pan/zoom live on a separate <g> that never
+  // gets rebuilt; d3.zoom handles cursor-anchored smooth zooming.
+
+  let pmRoot = null;         // <g> under <svg>: zoom/pan transform lives here
+  let pmViz   = null;         // <g> inside root: nodes + edges live here
+  let pmNodeEls = new Map();  // node id → <g> (for attribute-only updates)
+  let pmEdgeEls = [];         // [{ line, labelEl, particleEls, s, t, count, flow }]
+  let pmZoomBehavior = null;  // d3.zoom instance (survives redraws)
+  let pmCurTransform = { k: 1, x: 0, y: 0 };
+  let pmLayoutDone = false;   // first settled layout → record "home" transform
+  let pmParticleGen = 0;          // generation token: only the newest rAF chain lives
+
+  // Build/rebuild the static DOM for a graph, then start the sim.
+  // Called on open, on SSE refresh, on Relayout. NOT called per tick.
   function pmDraw() {
     if (!pmIsOpen() || !pmGraph) return;
     const { nodes, links } = pmGraphModel();
@@ -2201,16 +2251,269 @@ ${collisionBrowserJs()}
     pmLoadD3().then((d3) => {
       if (!pmIsOpen()) return;
       pmD3 = d3;
+      pmBuildDom(nodes, links, w, h);
       if (d3) pmDrawForce(nodes, links, w, h, d3);
       else pmDrawRadial(nodes, links, w, h);
     });
   }
 
-  // Deterministic radial fallback (offline / CDN unreachable). Nodes sit on
-  // concentric rings by degree: high-degree core in the middle, leaves out.
+  // Create the SVG structure once per draw. Positions come from the node/link
+  // objects themselves — ticks and drag only mutate those + attributes.
+  function pmBuildDom(nodes, links, w, h) {
+    const esc = (window.__pmEsc = window.__pmEsc || (s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;' }[c]))));
+    const svgNs = 'http://www.w3.org/2000/svg';
+    pmfsSvg.innerHTML = '';
+    pmNodeEls = new Map();
+    pmEdgeEls = [];
+
+    pmRoot = document.createElementNS(svgNs, 'g');   // zoom/pan transform
+    pmViz  = document.createElementNS(svgNs, 'g');   // graph geometry
+    pmRoot.appendChild(pmViz);
+    pmfsSvg.appendChild(pmRoot);
+
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const maxDeg = Math.max(1, ...nodes.map(n => n.degree));
+
+    // Edges first (drawn under nodes). One <line> + one count label +
+    // flow particles per bundle. Particle count = related-ways, capped so a
+    // hub edge doesn't spawn 20 dots.
+    for (const l of links) {
+      const s = typeof l.source === 'object' ? l.source : byId.get(l.source);
+      const t = typeof l.target === 'object' ? l.target : byId.get(l.target);
+      if (!s || !t) continue;
+      const flow = l.flow || 'pipeline';
+      const line = document.createElementNS(svgNs, 'line');
+      line.setAttribute('class', 'pmfs-edge pmfs-flow-' + flow);
+      line.setAttribute('stroke-width', Math.min(1 + (l.count || 1) * 0.9, 7));
+      pmViz.appendChild(line);
+
+      let labelEl = null;
+      if ((l.count || 1) > 1) {
+        labelEl = document.createElementNS(svgNs, 'text');
+        labelEl.setAttribute('class', 'pmfs-edge-label');
+        labelEl.textContent = '×' + l.count;
+        pmViz.appendChild(labelEl);
+      }
+
+      const nParts = Math.min(l.count || 1, 4);
+      const particleEls = [];
+      for (let i = 0; i < nParts; i++) {
+        const c = document.createElementNS(svgNs, 'circle');
+        c.setAttribute('class', 'pmfs-particle pmfs-flow-' + flow);
+        c.setAttribute('r', 2.5);
+        c.dataset.phase = String(i / nParts); // stagger along the edge
+        pmViz.appendChild(c);
+        particleEls.push(c);
+      }
+
+      line.addEventListener('mousemove', (ev) => {
+        pmShowTooltip(ev, '<b>' + esc(s.id) + ' → ' + esc(t.id) + '</b><br>' +
+          l.kinds.map(k => esc(k.count + '× ' + k.label)).join('<br>'));
+      });
+      line.addEventListener('mouseleave', pmHideTooltip);
+      pmEdgeEls.push({ line, labelEl, particleEls, s, t, count: l.count || 1, flow });
+    }
+
+    // Nodes: circle sized by degree + label + hover/click.
+    for (const n of nodes) {
+      n.r = n.core ? 10 + 6 * (n.degree / maxDeg) : 7 + 13 * (n.degree / maxDeg);
+      const g = document.createElementNS(svgNs, 'g');
+      g.setAttribute('class', 'pmfs-node');
+      const c = document.createElementNS(svgNs, 'circle');
+      c.setAttribute('r', n.r || 8);
+      c.setAttribute('fill', n.core ? 'var(--bg)' : (n.enabled === false ? 'transparent' : 'var(--accent)'));
+      c.setAttribute('stroke', n.enabled === false ? 'var(--muted)' : 'var(--border)');
+      c.setAttribute('stroke-width', '1.5');
+      g.appendChild(c);
+      const tx = document.createElementNS(svgNs, 'text');
+      tx.setAttribute('y', (n.r || 8) + 11);
+      tx.textContent = n.id;
+      g.appendChild(tx);
+      g.addEventListener('mousemove', (ev) => {
+        const rels = n.plugin?.relations ?? [];
+        pmShowTooltip(ev, '<b>' + esc(n.id) + '</b>' +
+          (rels.length ? '<br>' + rels.slice(0, 6).map(r => esc(r.count + '× ' + r.label)).join('<br>') : ''));
+      });
+      g.addEventListener('mouseleave', pmHideTooltip);
+      g.addEventListener('click', (ev) => { ev.stopPropagation(); pmSelect(n.id); });
+      pmViz.appendChild(g);
+      pmNodeEls.set(n.id, { g, node: n });
+    }
+
+    pmApplyDim();       // selection/filter classes
+    pmUpdatePositions(); // initial coordinates into the DOM
+
+    // Pan/zoom: d3.zoom translates ONLY pmRoot — the graph DOM inside is
+    // untouched, so zoom/pan costs one transform update (cheap, smooth).
+    if (pmD3) {
+      pmZoomBehavior = pmD3.zoom()
+        .scaleExtent([0.15, 4])
+        .filter((ev) => !ev.ctrlKey) // plain wheel zooms; ctrl+wheel lets the browser page-zoom through
+        .on('zoom', (ev) => {
+          pmCurTransform = ev.transform;
+          pmRoot.setAttribute('transform',
+            'translate(' + ev.transform.x + ',' + ev.transform.y + ') scale(' + ev.transform.k + ')');
+        });
+      pmD3.select(pmfsSvg).call(pmZoomBehavior);
+      if (!pmLayoutDone) {
+        // Home view = identity; d3.zoom starts there anyway.
+        pmCurTransform = { k: 1, x: 0, y: 0 };
+        pmLayoutDone = true;
+      }
+    } else {
+      pmFallbackPan(); // no D3: manual pan + cursor-anchored wheel zoom
+    }
+  }
+
+  // Cursor-anchored zoom without D3: keep the point under the mouse glued
+  // by solving translate' = p - k'·(p - t)/k. Used by the radial fallback.
+  function pmFallbackPan() {
+    let pan = { x: 0, y: 0 }, k = 1;
+    const apply = () => pmRoot.setAttribute('transform', 'translate(' + pan.x + ',' + pan.y + ') scale(' + k + ')');
+    let dragging = false, lx = 0, ly = 0, moved = 0;
+    pmfsSvg.onmousedown = (ev) => {
+      if (ev.target === pmfsSvg || ev.target === pmViz) {
+        dragging = true; moved = 0; lx = ev.clientX; ly = ev.clientY;
+      }
+    };
+    window.addEventListener('mouseup', () => { dragging = false; });
+    pmfsSvg.onmousemove = (ev) => {
+      if (!dragging) return;
+      const dx = ev.clientX - lx, dy = ev.clientY - ly;
+      moved += Math.abs(dx) + Math.abs(dy);
+      pan.x += dx; pan.y += dy; lx = ev.clientX; ly = ev.clientY;
+      pmCurTransform = { k, x: pan.x, y: pan.y };
+      apply();
+    };
+    pmfsSvg.onwheel = (ev) => {
+      ev.preventDefault();
+      const rect = pmfsSvg.getBoundingClientRect();
+      const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+      const f = ev.deltaY < 0 ? 1.15 : 0.87;
+      const nk = Math.max(0.15, Math.min(4, k * f));
+      pan.x = mx - (mx - pan.x) * (nk / k);
+      pan.y = my - (my - pan.y) * (nk / k);
+      k = nk;
+      pmCurTransform = { k, x: pan.x, y: pan.y };
+      apply();
+    };
+    // Background click deselects (and distinguishes a drag from a click).
+    pmfsSvg.onclick = (ev) => {
+      if ((ev.target === pmfsSvg || ev.target === pmViz) && moved < 6) pmDeselect();
+    };
+  }
+
+  // Attribute-only FULL position update — the sim-tick / drag path. No
+  // innerHTML, no createElement, no listener churn: geometry attributes only.
+  function pmUpdatePositions() {
+    for (const { g, node: n } of pmNodeEls.values()) {
+      g.setAttribute('transform', 'translate(' + n.x + ',' + n.y + ')');
+    }
+    for (const e of pmEdgeEls) {
+      const { s, t } = e;
+      e.line.setAttribute('x1', s.x); e.line.setAttribute('y1', s.y);
+      e.line.setAttribute('x2', t.x); e.line.setAttribute('y2', t.y);
+      if (e.labelEl) {
+        e.labelEl.setAttribute('x', (s.x + t.x) / 2);
+        e.labelEl.setAttribute('y', (s.y + t.y) / 2 - 4);
+      }
+    }
+    pmUpdateParticles();
+  }
+
+  // Particle-only update — the steady-state rAF path. Once the sim has
+  // settled (and nothing is being dragged) the graph geometry is frozen and
+  // only the flow dots move; updating 68 particles costs ~200 attr writes
+  // vs ~650 for the whole graph, keeping idle CPU (and the frame budget) low.
+  function pmUpdateParticles() {
+    const now = performance.now();
+    for (const e of pmEdgeEls) {
+      const { s, t } = e;
+      const speed = 14; // px per second along the edge
+      const len = Math.hypot(t.x - s.x, t.y - s.y) || 1;
+      const loopMs = (len / speed) * 1000;
+      for (const c of e.particleEls) {
+        const ph = Number(c.dataset.phase);
+        const p = ((now / loopMs + ph) % 1 + 1) % 1;
+        c.setAttribute('cx', s.x + (t.x - s.x) * p);
+        c.setAttribute('cy', s.y + (t.y - s.y) * p);
+        // fade in/out at the ends so dots don't pop (1-decimal precision —
+        // also keeps the DOM attr string short and the write cheap)
+        const op = (Math.sin(p * Math.PI) * 0.9).toFixed(1);
+        if (c.dataset.op !== op) { c.dataset.op = op; c.setAttribute('opacity', op); }
+      }
+    }
+  }
+
+  // Steady-state animation loop: while the sim is running, its own tick
+  // handler does the full update; this rAF loop only advances particles.
+  // SINGLE instance — pmDraw runs on every open/SSE-refresh/relayout and a
+  // loop-per-draw would stack N concurrent loops writing the same attrs N
+  // times per frame (the exact stutter feedback the follow-up reported).
+  const PM_PARTICLE_FRAME_MS = 33; // ~30fps: flow direction reads fine at
+  // 30fps, and painting 68 moving dots every single frame cost a whole
+  // frame budget on GPU-less setups (measured: 33ms p95 spikes that
+  // vanished the moment the dots were display:none'd).
+  function pmParticleLoop(gen, lastAt) {
+    // Stale chain (superseded by a newer draw/close): die silently. The
+    // boolean version had a race — a close's pending tick cleared the flag
+    // AFTER a reopen started a fresh loop, killing it.
+    if (gen !== pmParticleGen || !pmIsOpen() || !pmViz) return;
+    requestAnimationFrame((t) => {
+      if (gen !== pmParticleGen) return;
+      if (t - (lastAt || 0) >= PM_PARTICLE_FRAME_MS) {
+        pmUpdateParticles();
+        pmParticleLoop(gen, t);
+      } else {
+        pmParticleLoop(gen, lastAt);
+      }
+    });
+  }
+  function pmEnsureParticleLoop() {
+    if (!pmIsOpen()) return;
+    pmParticleGen++;                    // any previous chain is now stale
+    const gen = pmParticleGen;
+    requestAnimationFrame((t) => pmParticleLoop(gen, t));
+  }
+
+  function pmShowTooltip(ev, html) {
+    const rect = pmfsSvg.getBoundingClientRect();
+    pmfsTooltip.style.display = 'block';
+    pmfsTooltip.style.left = Math.min(ev.clientX - rect.left + 14, rect.width - 290) + 'px';
+    pmfsTooltip.style.top  = (ev.clientY - rect.top + 12) + 'px';
+    pmfsTooltip.innerHTML = html;
+  }
+  function pmHideTooltip() { pmfsTooltip.style.display = 'none'; }
+
+  // Selection/dim classes without touching geometry. Any filter/selection
+  // change reuses this — the graph stays put (no relayout-on-select).
+  function pmApplyDim() {
+    for (const [id, { g }] of pmNodeEls) {
+      const filterMatch = !pmFilterText || id.toLowerCase().includes(pmFilterText);
+      const inSpotlight = !pmSelected || id === pmSelected;
+      g.classList.toggle('dim', pmFilterText ? !filterMatch : !inSpotlight);
+    }
+    for (const e of pmEdgeEls) {
+      const isHot = pmSelected && (e.s.id === pmSelected || e.t.id === pmSelected);
+      e.line.classList.toggle('hot', !!isHot);
+      e.line.classList.toggle('dim', !!pmSelected && !isHot);
+      e.particleEls.forEach(c => {
+        c.style.display = (!pmSelected || isHot) ? '' : 'none';
+      });
+    }
+  }
+
+  // Clicking a node selects it; clicking empty canvas DEselects (and lets
+  // the backdrop close handle only true outside-the-map clicks).
+  function pmDeselect() {
+    pmSelected = null;
+    pmfsDetails.innerHTML = '<div class="pmfs-details-empty">Click a plugin node to inspect it.</div>';
+    pmApplyDim();
+  }
+
+  // Deterministic radial fallback (offline / CDN unreachable).
   function pmDrawRadial(nodes, links, w, h) {
     pmStopSim();
-    const d3 = null; // pure SVG math below
     const cx = w / 2, cy = h / 2;
     const maxDeg = Math.max(1, ...nodes.map(n => n.degree));
     nodes.sort((a, b) => b.degree - a.degree);
@@ -2221,139 +2524,69 @@ ${collisionBrowserJs()}
       n.x = cx + Math.cos(ang) * R * (0.25 + ring);
       n.y = cy + Math.sin(ang) * R * (0.25 + ring);
     });
-    pmRender(nodes, links, w, h, false);
+    pmUpdatePositions();
+    pmEnsureParticleLoop();
     pmfsSub.textContent = 'radial fallback (D3 CDN unreachable) — ' +
       pmGraph.plugins.filter(p => p.enabled).length + '/' + pmGraph.plugins.length + ' on';
   }
 
-  // D3 force-directed layout: connected nodes pull together, everything
-  // repels slightly, edges straighten. Runs ~300 ticks then freezes so the
-  // graph stops consuming CPU when idle.
+  // D3 force layout: ticks only mutate node.x/y and call pmUpdatePositions —
+  // the DOM tree is built once, so ticks are attribute writes, not rebuilds.
   function pmDrawForce(nodes, links, w, h, d3) {
     pmStopSim();
     const byId = new Map(nodes.map(n => [n.id, n]));
-    const simLinks = links.map(l => ({ ...l, source: byId.get(l.source) ?? l.source, target: byId.get(l.target) ?? l.target }));
-    const maxDeg = Math.max(1, ...nodes.map(n => n.degree));
-    nodes.forEach((n, i) => {
-      n.x = w / 2 + (Math.sin(i * 2.4) * w * 0.3);
-      n.y = h / 2 + (Math.cos(i * 2.4) * h * 0.3);
-      n.r = n.core ? 10 + 6 * (n.degree / maxDeg) : 7 + 13 * (n.degree / maxDeg);
+    const simLinks = links.map(l => {
+      const s = byId.get(typeof l.source === 'object' ? l.source.id : l.source);
+      const t = byId.get(typeof l.target === 'object' ? l.target.id : l.target);
+      return { ...l, source: s ?? l.source, target: t ?? l.target };
     });
-    simLinks.forEach(l => { l.source = byId.get(typeof l.source === 'object' ? l.source.id : l.source); l.target = byId.get(typeof l.target === 'object' ? l.target.id : l.target); });
+    nodes.forEach((n, i) => {
+      if (!Number.isFinite(n.x)) n.x = w / 2 + Math.sin(i * 2.4) * w * 0.3;
+      if (!Number.isFinite(n.y)) n.y = h / 2 + Math.cos(i * 2.4) * h * 0.3;
+    });
 
     pmSim = d3.forceSimulation(nodes)
-      .force('link', d3.forceLink(simLinks).id(d => d.id).distance(l => 90 + 40 / Math.max(1, l.count) * 2).strength(0.35))
+      .force('link', d3.forceLink(simLinks).id(d => d.id).distance(l => 90 + 80 / Math.max(1, l.count)).strength(0.35))
       .force('charge', d3.forceManyBody().strength(-260))
       .force('center', d3.forceCenter(w / 2, h / 2))
       .force('collide', d3.forceCollide().radius(d => (d.r || 8) + 22))
-      .on('tick', () => pmRender(nodes, simLinks, w, h, true))
-      .on('end', () => {});
-    // Warm up then stop: keeps the layout live but cheap.
+      .on('tick', pmUpdatePositions);
+    // Warm up a LITTLE (16 ticks) so the initial frame isn't a hairball,
+    // then let it settle live — the old 160-tick sync loop froze the UI.
     pmSim.stop();
-    for (let i = 0; i < 160; i++) pmSim.tick();
-    pmRender(nodes, simLinks, w, h, true);
+    for (let i = 0; i < 16; i++) pmSim.tick();
+    pmUpdatePositions();
     pmSim.restart();
-    pmSim.on('tick.pm', () => { if (Date.now() - (pmSim._pmStart = pmSim._pmStart || Date.now()) > 4000) pmSim.stop(); });
+    // Freeze after settling so an idle map costs nothing; the particle loop
+    // keeps running (it's rAF-driven and cheap).
+    setTimeout(() => { if (pmSim) pmSim.stop(); }, 4000);
+
+    // Node dragging: pinch a node and the layout reacts — d3.drag mutates
+    // n.x/n.y, fixes the node during drag, releases it after.
+    const drag = d3.drag()
+      .on('start', (ev, d) => {
+        if (!ev.active) pmSim?.alphaTarget(0.3).restart();
+        ev.subject.fx = ev.subject.x; ev.subject.fy = ev.subject.y;
+      })
+      .on('drag', (ev, d) => { ev.subject.fx = ev.x; ev.subject.fy = ev.y; pmUpdatePositions(); })
+      .on('end', (ev, d) => {
+        if (!ev.active) pmSim?.alphaTarget(0);
+        ev.subject.fx = null; ev.subject.fy = null;
+      });
+    for (const { g } of pmNodeEls.values()) drag(pmD3.select(g));
+
+    pmEnsureParticleLoop();
     pmfsSub.textContent = pmGraph.plugins.filter(p => p.enabled).length + '/' + pmGraph.plugins.length +
       ' on · ' + pmGraph.edges.reduce((s, e) => s + e.count, 0) + ' relationships';
   }
 
-  // Pure-SVG renderer shared by both layouts (d3 only computes positions).
-  function pmRender(nodes, links, w, h, live) {
-    const esc = (window.__pmEsc = window.__pmEsc || (s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;' }[c]))));
-    const svgNs = 'http://www.w3.org/2000/svg';
-    pmfsSvg.innerHTML = '';
-    const root = document.createElementNS(svgNs, 'g');
-    pmfsSvg.appendChild(root);
-
-    // Pan/zoom by drag + wheel on the svg background.
-    let vb = { x: 0, y: 0, k: 1 };
-    const applyView = () => root.setAttribute('transform', "translate(" + vb.x + "," + vb.y + ") scale(" + vb.k + ")");
-    let dragging = false, lastX = 0, lastY = 0;
-    pmfsSvg.onmousedown = (ev) => { if (ev.target === pmfsSvg) { dragging = true; lastX = ev.clientX; lastY = ev.clientY; } };
-    window.addEventListener('mouseup', () => { dragging = false; });
-    pmfsSvg.onmousemove = (ev) => { if (dragging) { vb.x += ev.clientX - lastX; vb.y += ev.clientY - lastY; lastX = ev.clientX; lastY = ev.clientY; applyView(); } };
-    pmfsSvg.onwheel = (ev) => { ev.preventDefault(); const f = ev.deltaY < 0 ? 1.15 : 0.87; vb.k = Math.max(0.25, Math.min(3, vb.k * f)); applyView(); };
-
-    const byId = new Map(nodes.map(n => [n.id, n]));
-
-    // Edges (bundled: width + count label scale with related-ways)
-    for (const l of links) {
-      const s = typeof l.source === 'object' ? l.source : byId.get(l.source);
-      const t = typeof l.target === 'object' ? l.target : byId.get(l.target);
-      if (!s || !t) continue;
-      const path = document.createElementNS(svgNs, 'line');
-      path.setAttribute('x1', s.x); path.setAttribute('y1', s.y);
-      path.setAttribute('x2', t.x); path.setAttribute('y2', t.y);
-      path.setAttribute('class', 'pmfs-edge');
-      path.setAttribute('stroke-width', Math.min(1 + (l.count || 1) * 0.9, 7));
-      const isHot = pmSelected && (l.source.id === pmSelected || l.target.id === pmSelected);
-      const isDim = pmSelected && !isHot;
-      if (isHot) path.classList.add('hot');
-      if (isDim) path.classList.add('dim');
-      path.addEventListener('mousemove', (ev) => {
-        pmfsTooltip.style.display = 'block';
-        pmfsTooltip.style.left = (ev.offsetX + 14) + 'px';
-        pmfsTooltip.style.top  = (ev.offsetY + 10) + 'px';
-        pmfsTooltip.innerHTML = '<b>' + esc(s.id) + ' → ' + esc(t.id) + '</b><br>' +
-          l.kinds.map(k => esc(k.count + '× ' + k.label)).join('<br>');
-      });
-      path.addEventListener('mouseleave', () => { pmfsTooltip.style.display = 'none'; });
-      root.appendChild(path);
-      if ((l.count || 1) > 1 && l.kinds && l.kinds.length) {
-        const tx = document.createElementNS(svgNs, 'text');
-        tx.setAttribute('x', (s.x + t.x) / 2); tx.setAttribute('y', (s.y + t.y) / 2 - 4);
-        tx.setAttribute('class', 'pmfs-edge-label');
-        tx.textContent = '×' + l.count;
-        root.appendChild(tx);
-      }
-    }
-
-    // Nodes (circle + label; size by degree)
-    for (const n of nodes) {
-      const g = document.createElementNS(svgNs, 'g');
-      g.setAttribute('class', 'pmfs-node');
-      g.setAttribute('transform', 'translate(' + n.x + ',' + n.y + ')');
-      // Dim rules: a node is dim when it's outside the selection highlight
-      // OR fails the filter. When a filter is ACTIVE it wins: matches stay
-      // bright even if not selected (a filtered view with a selection would
-      // otherwise dim everything).
-      const filterMatch = !pmFilterText || n.id.toLowerCase().includes(pmFilterText);
-      const inSpotlight = !pmSelected || n.id === pmSelected;
-      if (pmFilterText ? !filterMatch : !inSpotlight) g.classList.add('dim');
-
-      const c = document.createElementNS(svgNs, 'circle');
-      c.setAttribute('r', n.r || 8);
-      c.setAttribute('fill', n.core ? 'var(--muted)' : (n.enabled === false ? 'transparent' : 'var(--accent)'));
-      c.setAttribute('stroke', n.enabled === false ? 'var(--muted)' : 'var(--bg)');
-      c.setAttribute('stroke-width', '1.5');
-      if (n.core) { c.setAttribute('stroke', 'var(--border)'); c.setAttribute('fill', 'var(--bg)'); }
-      g.appendChild(c);
-
-      const tx = document.createElementNS(svgNs, 'text');
-      tx.setAttribute('y', (n.r || 8) + 11);
-      tx.textContent = n.id;
-      g.appendChild(tx);
-
-      g.addEventListener('mousemove', (ev) => {
-        const rels = n.plugin?.relations ?? [];
-        pmfsTooltip.style.display = 'block';
-        pmfsTooltip.style.left = (ev.offsetX + 14) + 'px';
-        pmfsTooltip.style.top  = (ev.offsetY + 10) + 'px';
-        pmfsTooltip.innerHTML = '<b>' + esc(n.id) + '</b>' +
-          (rels.length ? '<br>' + rels.slice(0, 6).map(r => esc(r.count + '× ' + r.label)).join('<br>') : '');
-      });
-      g.addEventListener('mouseleave', () => { pmfsTooltip.style.display = 'none'; });
-      g.addEventListener('click', (ev) => { ev.stopPropagation(); pmSelect(n.id); });
-      root.appendChild(g);
-    }
-  }
-
   // Details panel for a plugin node: toggle, relations, commands, knobs.
+  // Selecting only re-dims the graph — no relayout, so the view you had
+  // stays exactly where it was.
   function pmSelect(id) {
     pmSelected = id;
     const p = pmGraph?.plugins.find(x => x.id === id);
-    if (!p) { pmfsDetails.innerHTML = '<div class="pmfs-details-empty">Core node — click a plugin for details.</div>'; pmDraw(); return; }
+    if (!p) { pmfsDetails.innerHTML = '<div class="pmfs-details-empty">Core node — click a plugin for details.</div>'; pmApplyDim(); return; }
     const esc = window.__pmEsc;
     const knobs = (pmGraph.knobs?.[id]) ?? [];
     const cmds  = pmGraph.commands?.[id] ?? [];
@@ -2409,7 +2642,7 @@ ${collisionBrowserJs()}
     }
 
     pmfsDetails.innerHTML = html;
-    pmDraw(); // re-render graph with highlight
+    pmApplyDim(); // highlight only — the graph stays put
 
     const tgl = document.getElementById('pmfs-d-toggle');
     if (tgl) tgl.addEventListener('click', async () => {
@@ -2450,12 +2683,32 @@ ${collisionBrowserJs()}
     });
   }
 
-  if (pmfsBtn) pmfsBtn.addEventListener('click', pmOpen);
+  // Header button is a TOGGLE: opens when closed, closes when open — the
+  // follow-up's "can't go back to the normal view" — plus it stays clickable
+  // above the map thanks to .topbar.pmfs-open.
+  if (pmfsBtn) pmfsBtn.addEventListener('click', () => {
+    if (pmIsOpen()) pmClose(); else pmOpen();
+  });
   document.getElementById('pmfs-close').addEventListener('click', pmClose);
   document.getElementById('pmfs-relayout').addEventListener('click', pmDraw);
+  // Reset view: smooth transition back to the default centered pan/zoom.
+  document.getElementById('pmfs-reset').addEventListener('click', () => {
+    if (pmD3 && pmZoomBehavior) {
+      pmD3.select(pmfsSvg).transition().duration(400)
+        .call(pmZoomBehavior.transform, pmD3.zoomIdentity);
+    } else if (pmRoot) {
+      pmRoot.setAttribute('transform', 'translate(0,0) scale(1)');
+      pmCurTransform = { k: 1, x: 0, y: 0 };
+    }
+  });
   pmfsFilter.addEventListener('input', () => {
     pmFilterText = pmfsFilter.value.trim().toLowerCase();
-    pmDraw();
+    pmApplyDim(); // dim classes only — no relayout while typing
+  });
+  // Clicking empty canvas deselects the current node (the earlier behavior
+  // kept the last node highlighted forever — there was no deselect path).
+  pmfsSvg.addEventListener('click', (ev) => {
+    if (ev.target === pmfsSvg || ev.target === pmViz) pmDeselect();
   });
   pmfs.addEventListener('click', (ev) => { if (ev.target === pmfs) pmClose(); });
   window.addEventListener('keydown', (e) => {

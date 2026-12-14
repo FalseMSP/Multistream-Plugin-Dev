@@ -21,10 +21,20 @@
  *   {
  *     plugins: [{ id, enabled, commands, hasProcessMessage, hasInteraction,
  *                 degree, relations: [{ label, count }] }],
- *     edges:   [{ from, to, count, kinds: [{ label, count }] }],
+ *     edges:   [{ from, to, count, flow, kinds: [{ label, count, flow }] }],
  *     knobs:   plugin-config.list() — every editable knob + current value
  *     updatedAt
  *   }
+ *
+ * `flow` is the DATA-FLOW category the edge belongs to — the follow-up
+ * asked for a visual of how data moves through the system, not just who is
+ * related to whom. The dashboard colors edges and animates particles along
+ * them by category:
+ *   pipeline  chat message hops (chat → pipeline → each processMessage plugin)
+ *   queue     redeem / donation events (queue → listeners)
+ *   points    the points bridge (yt-points → onPointsReady plugins)
+ *   commands  slash-command ownership (plugin → discord dispatcher)
+ *   mirror    the pipeline's final messages mirrored into the Discord feed
  *
  * Edges are derived from live registries (queue listener ownership, command
  * metadata, the points bridge, the Discord façade), so disabling a plugin
@@ -60,10 +70,10 @@ function _buildGraph() {
   // 1) Chat pipeline spine: every message walks the processMessage chain
   //    in load order. chat→pipeline→p1→p2→… Each hop is a real data path.
   const pipeline = list.filter(p => p.hasProcessMessage);
-  raw.push({ from: 'chat', to: 'pipeline', label: 'every message' });
+  raw.push({ from: 'chat', to: 'pipeline', label: 'every message', flow: 'pipeline' });
   let prev = 'pipeline';
   for (const p of pipeline) {
-    raw.push({ from: prev, to: p.id, label: 'message hop' });
+    raw.push({ from: prev, to: p.id, label: 'message hop', flow: 'pipeline' });
     prev = p.id;
   }
 
@@ -72,16 +82,18 @@ function _buildGraph() {
   for (const owner of _queueListenerOwners()) {
     if (owner === 'plugin-map') continue; // don't self-loop the registry peek
     if (nodes.has(owner)) {
-      raw.push({ from: 'queue', to: owner, label: 'redeem/donation events' });
+      raw.push({ from: 'queue', to: owner, label: 'redeem/donation events', flow: 'queue' });
     }
   }
 
-  // 3) Points bridge: yt-points hands its points snapshot to every plugin
-  //    that exports onPointsReady.
-  if (nodes.has('0yt-points')) {
+  // 3) Points bridge: the points plugin (module id 'yt-points'; directory
+  //    0yt-points — match the REGISTERED id, not the folder name) hands
+  //    itself to every plugin that exports onPointsReady (the loader in
+  //    plugins/index.js wires this during init).
+  if (nodes.has('yt-points')) {
     for (const p of list) {
-      if (p.id !== '0yt-points' && p.hasInit && _hasPointsReady(p.id)) {
-        raw.push({ from: '0yt-points', to: p.id, label: 'points snapshot' });
+      if (p.id !== 'yt-points' && p.hasInit && _hasPointsReady(p.id)) {
+        raw.push({ from: 'yt-points', to: p.id, label: 'points bridge', flow: 'points' });
       }
     }
   }
@@ -94,13 +106,13 @@ function _buildGraph() {
   }
   for (const [owner, n] of perOwner) {
     if (owner === 'discord') continue;
-    raw.push({ from: owner, to: 'discord', label: `${n} slash command${n === 1 ? '' : 's'}` });
+    raw.push({ from: owner, to: 'discord', label: `${n} slash command${n === 1 ? '' : 's'}`, flow: 'commands' });
   }
 
   // 5) Discord façade mirror (issue #36): the pipeline's final messages are
   //    mirrored into the Discord feed.
   if (nodes.has('discord')) {
-    raw.push({ from: 'pipeline', to: 'discord', label: 'chat mirror' });
+    raw.push({ from: 'pipeline', to: 'discord', label: 'chat mirror', flow: 'mirror' });
   }
 
   // Bundle per unordered pair (directed pairs kept distinct: chat→x ≠ x→chat).
@@ -144,8 +156,9 @@ function _buildGraph() {
 
 /**
  * Merge raw relations into bundled edges per ordered (from,to) pair.
- * Each bundle: { from, to, count, kinds: [{ label, count }] } — count is the
- * total number of ways these two nodes relate (the "how many things" number).
+ * Each bundle: { from, to, count, flow, kinds: [{ label, count, flow }] } —
+ * count is the total number of ways these two nodes relate, and flow is the
+ * dominant data-flow category (highest-count kind) for coloring/animation.
  */
 function _bundle(raw) {
   const map = new Map();
@@ -156,7 +169,10 @@ function _bundle(raw) {
     b.count++;
     const kind = b.kinds.find(kn => kn.label === r.label);
     if (kind) kind.count++;
-    else b.kinds.push({ label: r.label, count: 1 });
+    else b.kinds.push({ label: r.label, count: 1, flow: r.flow ?? 'pipeline' });
+  }
+  for (const b of map.values()) {
+    b.flow = b.kinds.reduce((best, k) => (k.count > best.count ? k : best), b.kinds[0]).flow;
   }
   return [...map.values()];
 }

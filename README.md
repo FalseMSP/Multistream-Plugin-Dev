@@ -146,16 +146,30 @@ discord.js and restart to bring embeds and slash commands back.
 
 ### Fullscreen plugin map, toggles + live config knobs (issue #39)
 
-The dashboard header has a **Plugin Map** button that pulls up a fullscreen
-D3-force-directed relationship graph of every plugin (a header button, not
-a widget — open it, mess around, close it). The graph is built from real
-wiring (queue listeners, message-pipeline order, the points bridge,
-slash-command ownership) and it shows *how many things* relate: node size
-scales with a plugin's relationship count, parallel relationships bundle
-into one edge whose width and ×N label count the ways, and hovering lists
-the breakdown. Drag to pan, wheel to zoom, type in the filter box to dim
-unrelated nodes. (If the D3 CDN is unreachable it falls back to a radial
-layout, so the map always works.)
+The dashboard header has a **Plugin Map** button (a toggle — click to open,
+click again to close) that pulls up a fullscreen D3-force graph of every
+plugin (a header button, not a widget — open it, mess around, close it).
+The graph is built from real wiring (queue listeners, message-pipeline
+order, the points bridge, slash-command ownership) and it shows both *how
+many things* relate and *which way the data flows*:
+
+- node size scales with a plugin's relationship count; parallel
+  relationships bundle into one edge whose width and ×N label count the
+  ways, and hovering lists the breakdown;
+- edges are **colored by data-flow category** — chat pipeline (blue),
+  redeem/donation events (orange), the points bridge (green), slash-command
+  ownership (purple), the Discord mirror (pink) — with a legend, and small
+  **particles ride each edge in the direction the data moves**, so the
+  map reads as a flow diagram rather than a wiring list;
+- zooming is cursor-anchored and smooth (d3.zoom — the point under your
+  mouse stays under your mouse); drag nodes to rearrange, drag the
+  background to pan, wheel to zoom, **Reset view** returns to the default;
+- clicking empty canvas deselects the highlighted node; typing in the
+  filter box dims non-matches without re-running the layout.
+
+The header stays visible and clickable above the map (the button toggles
+it, and Escape closes it), and if the D3 CDN is unreachable the map falls
+back to a radial layout, so it always works.
 
 Clicking a node opens its details panel with:
 - the plugin's relationship list and slash commands;

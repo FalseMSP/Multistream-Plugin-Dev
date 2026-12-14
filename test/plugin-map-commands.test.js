@@ -117,7 +117,22 @@ test('plugin-map graph: bundled counted edges + degrees from real wiring', () =>
     assert.ok(Array.isArray(e.kinds) && e.kinds.length >= 1, 'edge kinds breakdown');
     assert.strictEqual(e.kinds.reduce((s, k) => s + k.count, 0), e.count,
       'kind counts sum to the bundled count');
+    // Flow category (follow-up: visualize the flow of DATA, not just
+    // relationships): every edge and every kind is tagged with one of the
+    // five categories the map colors + animates.
+    const FLOWS = ['pipeline', 'queue', 'points', 'commands', 'mirror'];
+    assert.ok(FLOWS.includes(e.flow), `edge flow category present (${e.flow})`);
+    for (const k of e.kinds) assert.ok(FLOWS.includes(k.flow), 'kind flow category');
   }
+  // All five categories really occur in a booted graph.
+  const flowsSeen = new Set(graph.edges.map(e => e.flow));
+  for (const f of ['pipeline', 'queue', 'points', 'commands', 'mirror']) {
+    assert.ok(flowsSeen.has(f), `flow category ${f} occurs`);
+  }
+  // The points bridge targets the plugin's REGISTERED id ('yt-points', not
+  // the 0yt-points folder name).
+  assert.ok(graph.edges.some(e => e.flow === 'points' && e.from === 'yt-points'),
+    'points bridge edge from yt-points');
   // Every plugin node reports its relationship total (degree) and a
   // labelled relation list summing to the same number.
   for (const p of graph.plugins) {
@@ -212,6 +227,15 @@ test('plugin-map: NO widget (moved to fullscreen), actions registered', () => {
   assert.ok(html.includes('__pmOnGraph'), 'SSE graph hook');
   assert.ok(html.includes('set-plugin-config'), 'config-knob action wired');
   assert.ok(html.includes('set-plugin-enabled'), 'toggle action wired');
+  // Follow-up UX: reset-view button, toggle behavior, flow legend, topbar
+  // stays clickable above the map.
+  assert.ok(html.includes('id="pmfs-reset"'), 'reset-view button present');
+  assert.ok(html.includes('.topbar.pmfs-open'), 'topbar z-index escape hatch present');
+  assert.ok(html.includes('pmfs-flow-pipeline') && html.includes('pmfs-flow-mirror'),
+    'flow color classes present');
+  assert.ok(html.includes('chat pipeline</span>'), 'flow legend labels present');
+  assert.ok(html.includes('pmParticleLoop'), 'particle animation loop present');
+  assert.ok(html.includes('pmD3.zoom()'), 'd3.zoom cursor-anchored zoom present');
 
   // Actions resolve through the registry the same way POST /dashboard/action
   // dispatches them.
