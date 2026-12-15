@@ -434,20 +434,35 @@ function buildDashboardPage() {
   .mod-btn.danger:hover { background: rgba(255,82,82,0.1); border-color: #ff5252; }
   .mod-btn.cancel { color: var(--muted); }
   .mod-close { position: absolute; top: 12px; right: 14px; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
-  /* Viewer dossier panel (issue #49 — click-info plugin). Scrollable: the
-     dossier (prior names, XP, streak, color/badges, seen, punishments,
-     Discord history) is long; the modal itself stays fixed-height. */
+  /* Viewer dossier panel (issue #49, redesigned): ALWAYS open inside the
+     modal — no "View info" button, the detail loads the moment the modal
+     opens. Top: 2×2 stat tiles (XP, streak, first/last seen). Then chips
+     (chat color + badges), then compact label lines (prior names,
+     punishments, Discord mirror history). Scrollable: the dossier is long;
+     the modal itself stays fixed-height. */
   .mod-info {
     margin-bottom: 18px; border: 1px solid var(--border);
     border-radius: 5px; background: var(--surface2);
-    max-height: 42vh; overflow-y: auto;
+    max-height: 46vh; overflow-y: auto;
   }
   .mod-info-empty { padding: 10px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
-  .mod-info-section { padding: 10px 12px; border-bottom: 1px solid var(--border); }
-  .mod-info-section:last-child { border-bottom: none; }
-  .mod-info-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
-  .mod-info-row { font-size: 12px; color: var(--text); padding: 2px 0; font-family: var(--mono); overflow-wrap: anywhere; }
-  .mod-info-row b { font-weight: 700; }
+  .mod-info-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--border); }
+  .mod-info-stat { background: var(--surface2); padding: 7px 10px 6px; min-width: 0; }
+  .mod-info-stat b {
+    display: block; font-size: 12px; font-weight: 700; font-family: var(--mono);
+    color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .mod-info-stat span {
+    display: block; font-size: 9px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.06em; color: var(--muted); margin-top: 1px;
+  }
+  .mod-info-chips {
+    padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 4px;
+    border-top: 1px solid var(--border);
+  }
+  .mod-info-lines { padding: 6px 10px 8px; border-top: 1px solid var(--border); }
+  .mod-info-line { font-size: 11px; color: var(--text); padding: 2px 0; font-family: var(--mono); overflow-wrap: anywhere; }
+  .mod-info-line b { font-weight: 700; color: var(--muted); margin-right: 4px; }
   .mod-info-dim { color: var(--muted); }
   .mod-info-chip {
     display: inline-flex; align-items: center; margin: 2px 4px 2px 0; padding: 1px 7px;
@@ -1153,7 +1168,7 @@ function buildDashboardPage() {
     <button class="mod-close" id="mod-close">×</button>
     <h3 id="mod-username"></h3>
     <div class="mod-platform" id="mod-platform"></div>
-    <div class="mod-info" id="mod-info" hidden>
+    <div class="mod-info" id="mod-info">
       <div class="mod-info-empty" id="mod-info-body">loading dossier…</div>
     </div>
     <div class="mod-xp" id="mod-xp">
@@ -1166,7 +1181,6 @@ function buildDashboardPage() {
       </div>
     </div>
     <div class="mod-actions">
-      <button class="mod-btn" id="mod-info-btn">ℹ View info</button>
       <button class="mod-btn" id="mod-timeout-60">⏱ Timeout 60s</button>
       <button class="mod-btn" id="mod-timeout-600">⏱ Timeout 10 min</button>
       <button class="mod-btn" id="mod-timeout-3600">⏱ Timeout 1 hour</button>
@@ -3075,56 +3089,53 @@ ${collisionBrowserJs()}
     document.getElementById('mod-username').textContent = username;
     document.getElementById('mod-platform').textContent =
       (platform === 'youtube' ? '▶ YouTube' : '◆ Twitch') + ' · click an action below';
-    // Issue #49 — dossier panel starts collapsed on every open; a stale
-    // dossier from the previous viewer must never flash in.
-    const infoPanel = document.getElementById('mod-info');
-    infoPanel.hidden = true;
-    document.getElementById('mod-info-body').textContent = 'loading dossier…';
+    // Issue #49 — the dossier is ALWAYS visible now (the "View info" button
+    // is gone). Reset it on every open so a stale dossier from the previous
+    // viewer never flashes in, and fetch it immediately in parallel with the
+    // XP row.
+    const infoBody = document.getElementById('mod-info-body');
+    infoBody.className = 'mod-info-empty';
+    infoBody.textContent = 'loading dossier…';
     modOverlay.classList.add('open');
+    loadModInfo();
     loadModXp(username);
   }
 
   function closeModModal() { modOverlay.classList.remove('open'); }
 
-  // ── Viewer dossier (issue #49 — click-info plugin) ─────────────────────
-  // "ℹ View info" fetches POST /dashboard/action { action: 'click-info' }
-  // and renders every store the bot keeps on this viewer inside the modal:
-  // prior names, XP/level, streak, name color + badges, first/last seen,
-  // punishment history (#50) and — when the Discord bot is up — their
-  // recent mirror-channel message history.
+  // ── Viewer dossier (issue #49 — click-info plugin, redesigned) ─────────
+  // The dossier loads the moment the modal opens (no "ℹ View info" toggle)
+  // via POST /dashboard/action { action: 'click-info' }, and renders every
+  // store the bot keeps on this viewer inside the modal: XP/level, streak,
+  // first/last seen as stat tiles; name color + badges as chips; prior
+  // names, punishment history (#50) and — when the Discord bot is up —
+  // their recent mirror-channel message history as compact lines.
 
-  async function toggleModInfo() {
-    const panel = document.getElementById('mod-info');
-    const body  = document.getElementById('mod-info-body');
-    if (!panel.hidden) { panel.hidden = true; return; }
-    panel.hidden = false;
-    body.className = 'mod-info-empty';
-    body.textContent = 'loading dossier…';
+  async function loadModInfo() {
+    const body = document.getElementById('mod-info-body');
+    const target = modTarget.username; // race guard: discard stale responses
     try {
       const resp = await fetch('/dashboard/action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'click-info', username: modTarget.username }),
+        body: JSON.stringify({ action: 'click-info', username: target }),
       });
       if (resp.status === 401) {
         window.location.href = '/dashboard/login?redirect=' + encodeURIComponent('/dashboard');
         return;
       }
       const data = await resp.json().catch(() => null);
+      if (modTarget.username !== target) return; // modal moved on — drop it
       if (!resp.ok || !data || !data.ok) {
         body.textContent = '⚠ ' + ((data && data.error) || ('HTTP ' + resp.status));
         return;
       }
       renderModInfo(data);
     } catch (e) {
+      if (modTarget.username !== target) return;
       console.warn('[dashboard] click-info request failed:', e);
       body.textContent = '⚠ ' + e.message;
     }
-  }
-
-  function modInfoRow(label, value, dim) {
-    return '<div class="mod-info-row' + (dim ? ' mod-info-dim' : '') + '">' +
-      '<b>' + label + '</b> ' + value + '</div>';
   }
 
   function renderModInfo(d) {
@@ -3133,67 +3144,66 @@ ${collisionBrowserJs()}
     const esc2 = s => String(s ?? '').replace(/[&<>"']/g, c => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-    let html = '';
-
-    // Identity: current name, prior names, first/last seen (#51/#52)
-    html += '<div class="mod-info-section"><div class="mod-info-title">Identity</div>';
-    html += modInfoRow('Name', '<b>' + esc2(d.username) + '</b>');
-    html += modInfoRow('Prior names', d.priorNames && d.priorNames.length
-      ? d.priorNames.map(esc2).join(' · ') : '<span class="mod-info-dim">none on record</span>');
-    html += modInfoRow('First seen', esc2(d.firstSeenLabel || 'never'));
-    html += modInfoRow('Last seen', esc2(d.lastSeenLabel || 'never')
-      + (d.lastSeenBeforeStream ? ' <span class="mod-info-dim">(before this stream)</span>' : ''));
+    // ── Top: 2×2 stat tiles (the numbers a mod glances at first) ──
+    const tile = (value, label) =>
+      '<div class="mod-info-stat"><b>' + value + '</b><span>' + label + '</span></div>';
+    let html = '<div class="mod-info-stats">';
+    html += tile(d.xp != null ? d.xp.toLocaleString() : '—', 'XP · level ' + (d.level ?? '?'));
+    html += tile(d.streak != null ? d.streak + 'd' : '—', 'watch streak');
+    html += tile(esc2(d.firstSeenLabel || 'never'), 'first seen');
+    html += tile(esc2(d.lastSeenLabel || 'never') +
+                 (d.lastSeenBeforeStream ? ' <i class="mod-info-dim">· pre-stream</i>' : ''),
+                 'last seen');
     html += '</div>';
 
-    // Progress: XP / level / streak
-    html += '<div class="mod-info-section"><div class="mod-info-title">Progress</div>';
-    html += modInfoRow('XP', d.xp != null ? d.xp.toLocaleString() + ' · level ' + d.level : '<span class="mod-info-dim">no level data</span>');
-    html += modInfoRow('Watch streak', d.streak != null
-      ? d.streak + ' day' + (d.streak === 1 ? '' : 's')
-      : '<span class="mod-info-dim">no streak data</span>');
-    html += '</div>';
-
-    // Presentation: color + badges
-    html += '<div class="mod-info-section"><div class="mod-info-title">Presentation</div>';
-    html += modInfoRow('Chat color', d.color
-      ? '<span class="mod-info-chip" style="color:' + esc2(d.color) + ';border-color:' + esc2(d.color) + '">' +
-        esc2(d.color) + (d.color === 'rainbow' ? ' 🌈' : '') + '</span>'
-      : '<span class="mod-info-dim">none set</span>');
-    if (d.badges && d.badges.length) {
-      html += modInfoRow('Badges', d.badges.map(b =>
-        '<span class="mod-info-chip" style="color:' + esc2(b.color) + ';border-color:' + esc2(b.color) + '">' +
-        esc2(b.label) + '</span>').join(' '));
+    // ── Chips: chat color + badges (one scannable row) ──
+    const chips = [];
+    if (d.color) {
+      chips.push('<span class="mod-info-chip" style="color:' + esc2(d.color) +
+        ';border-color:' + esc2(d.color) + '">' + esc2(d.color) +
+        (d.color === 'rainbow' ? ' 🌈' : '') + '</span>');
     }
-    html += '</div>';
+    if (d.badges && d.badges.length) {
+      for (const b of d.badges) {
+        chips.push('<span class="mod-info-chip" style="color:' + esc2(b.color) +
+          ';border-color:' + esc2(b.color) + '">' + esc2(b.label) + '</span>');
+      }
+    }
+    if (chips.length) html += '<div class="mod-info-chips">' + chips.join('') + '</div>';
 
-    // Punishments (#50): count + actual time served + recent reasons
+    // ── Compact detail lines: prior names, punishments, Discord history ──
+    const lines = [];
+    if (d.priorNames && d.priorNames.length) {
+      lines.push(['Prior names', d.priorNames.map(esc2).join(' · ')]);
+    }
     const p = d.punishments;
     if (p) {
-      html += '<div class="mod-info-section"><div class="mod-info-title">Punishments</div>';
       if (!p.count) {
-        html += modInfoRow('History', '<span class="mod-info-dim">clean — never punished</span>', true);
+        lines.push(['Punishments', '<span class="mod-info-dim">clean — never punished</span>']);
       } else {
         const totalMin = Math.round(p.totalSec / 60);
-        html += modInfoRow('Count', String(p.count));
-        html += modInfoRow('Time served', p.ongoing
+        const served = p.ongoing
           ? p.totalSec + 's + ongoing (' + p.ongoingSec + 's so far)'
-          : (totalMin >= 60 ? Math.floor(totalMin / 60) + 'h ' + (totalMin % 60) + 'm' : totalMin + 'm'));
+          : (totalMin >= 60 ? Math.floor(totalMin / 60) + 'h ' + (totalMin % 60) + 'm' : totalMin + 'm');
+        lines.push(['Punishments', esc2(p.count + '× · ' + served)]);
         const recent = (p.records || []).slice(-3).reverse();
         for (const r of recent) {
           const when = r.at ? new Date(r.at).toISOString().slice(0, 16).replace('T', ' ') + 'Z' : '?';
           const kind  = r.durationSec ? 'timeout ' + r.durationSec + 's' : 'ban';
           const dur   = r.actualSec != null ? ' · served ' + r.actualSec + 's' : ' · ongoing';
-          html += modInfoRow(when, esc2(kind + dur + (r.reason ? ' — ' + r.reason : '')), true);
+          lines.push([when, esc2(kind + dur + (r.reason ? ' — ' + r.reason : ''))]);
         }
       }
-      html += '</div>';
     }
-
-    // Discord mirror history (best-effort; omitted when the bot is down)
     if (d.discordHistory && d.discordHistory.length) {
-      html += '<div class="mod-info-section"><div class="mod-info-title">Discord mirror history</div>';
       for (const m of d.discordHistory) {
-        html += modInfoRow(esc2(m.atLabel || ''), esc2((m.text || '').slice(0, 120)), true);
+        lines.push([esc2(m.atLabel || ''), esc2((m.text || '').slice(0, 120))]);
+      }
+    }
+    if (lines.length) {
+      html += '<div class="mod-info-lines">';
+      for (const [k, v] of lines) {
+        html += '<div class="mod-info-line"><b>' + k + '</b>' + v + '</div>';
       }
       html += '</div>';
     }
@@ -3287,7 +3297,6 @@ ${collisionBrowserJs()}
 
   document.getElementById('mod-close').addEventListener('click', closeModModal);
   document.getElementById('mod-cancel').addEventListener('click', closeModModal);
-  document.getElementById('mod-info-btn').addEventListener('click', toggleModInfo);
   document.getElementById('mod-timeout-60').addEventListener('click',   () => sendModAction('timeout', 60));
   document.getElementById('mod-timeout-600').addEventListener('click',  () => sendModAction('timeout', 600));
   document.getElementById('mod-timeout-3600').addEventListener('click', () => sendModAction('timeout', 3600));
@@ -3487,16 +3496,6 @@ ${collisionBrowserJs()}
   let _sseFailures = 0; // rapid consecutive errors with no onopen → expired session
   function connect() {
     es = new EventSource('/dashboard/sse');
-    es.onerror = () => {
-      // EventSource auto-reconnects forever; if the session died the server
-      // now answers 401 and each retry re-requests it. After several rapid
-      // failures with no successful open, assume expiry and go to login.
-      if (!es.readyState /* CONNECTING */ || es.readyState === 2 /* CLOSED */) {
-        if (_sseFailures++ > 3) {
-          window.location.href = '/dashboard/login?redirect=' + encodeURIComponent('/dashboard');
-        }
-      }
-    };
     es.onopen = () => {
       _sseFailures = 0;
       setOnline(true);
@@ -3571,6 +3570,18 @@ ${collisionBrowserJs()}
     es.onerror = () => {
       setOnline(false);
       hadDisconnect = true;
+      // When the SESSION (not just the socket) died, the server answers 401
+      // and every retry fails again. Track rapid consecutive failures with
+      // no successful open and bounce to the login page instead of looping
+      // on the reconnect bar forever. (This handler used to be duplicated
+      // further up — the second assignment silently replaced the first, so
+      // the failure counter never ran.)
+      if (!es.readyState /* CONNECTING */ || es.readyState === 2 /* CLOSED */) {
+        if (_sseFailures++ > 3) {
+          window.location.href = '/dashboard/login?redirect=' + encodeURIComponent('/dashboard');
+          return;
+        }
+      }
       es.close();
       setTimeout(connect, 3000);
     };

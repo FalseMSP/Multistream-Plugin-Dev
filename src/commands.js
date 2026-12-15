@@ -46,35 +46,46 @@ const PLATFORM_CHOICE = [
 ];
 
 /**
- * Same shape the real builder produced (options: name/description/required/
- * choices), consumed by the dashboard's "/ Commands" panel builder.
+ * Same shape the real builder produced, consumed by the dashboard's
+ * "/ Commands" panel builder AND shipped verbatim to Discord's REST API by
+ * the discord plugin's registerCommands().
+ *
+ * `type` is REQUIRED on every option: Discord validates the bulk-overwrite
+ * body strictly and rejects options without it ("50035 TAG_FIELD_MISSING:
+ * Field \"type\" is required to determine the model type") — which used to
+ * crash the whole bot at startup (see registerCommands, kept non-fatal now).
+ * All three options are strings: dispatch reads getString('user') /
+ * getString('platform') / getString('reason') on both transports.
  */
 const coreCommandsMeta = [
   {
     name:        'ban',
     description: 'Ban a user from Twitch and/or YouTube',
+    type:        1, // CHAT_INPUT
     options: [
-      { name: 'user',     description: 'Username to ban', required: true,  choices: null },
-      { name: 'reason',   description: 'Ban reason',      required: false, choices: null },
-      { name: 'platform', description: 'Platform',         required: false,
+      { name: 'user',     description: 'Username to ban', required: true,  type: 3, choices: null },
+      { name: 'reason',   description: 'Ban reason',      required: false, type: 3, choices: null },
+      { name: 'platform', description: 'Platform',        required: false, type: 3,
         choices: PLATFORM_CHOICE },
     ],
   },
   {
     name:        'vip',
     description: 'Grant VIP to a user on Twitch and/or YouTube',
+    type:        1, // CHAT_INPUT
     options: [
-      { name: 'user',     description: 'Username',         required: true,  choices: null },
-      { name: 'platform', description: 'Platform',         required: false,
+      { name: 'user',     description: 'Username', required: true,  type: 3, choices: null },
+      { name: 'platform', description: 'Platform', required: false, type: 3,
         choices: PLATFORM_CHOICE },
     ],
   },
   {
     name:        'unvip',
     description: 'Remove VIP from a user on Twitch and/or YouTube',
+    type:        1, // CHAT_INPUT
     options: [
-      { name: 'user',     description: 'Username',         required: true,  choices: null },
-      { name: 'platform', description: 'Platform',         required: false,
+      { name: 'user',     description: 'Username', required: true,  type: 3, choices: null },
+      { name: 'platform', description: 'Platform', required: false, type: 3,
         choices: PLATFORM_CHOICE },
     ],
   },

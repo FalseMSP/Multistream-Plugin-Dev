@@ -333,8 +333,17 @@ async function main() {
     youtubeSession: (videoId, text) => Promise.resolve().then(() => ytModule.sayTo(videoId, text)),
   });
 
-  // 10. Register Discord slash commands (idempotent guild deploy)
-  await discord.registerCommands();
+  // 10. Register Discord slash commands (idempotent guild deploy).
+  //     Failure-tolerant: a DiscordAPIError here must not kill startup —
+  //     a bad command body used to exit(1) the whole bot into a systemd
+  //     restart loop (dashboard stuck on "Lost connection — reconnecting…").
+  //     registerCommands() already catches + logs its own errors; this guard
+  //     is the last-resort net for anything else thrown out of the façade.
+  try {
+    await discord.registerCommands();
+  } catch (err) {
+    log.error('[discord] registerCommands threw — continuing without guild commands:', err.message);
+  }
 
   log.info('chat-mirror running. Ctrl+C to stop.');
 }

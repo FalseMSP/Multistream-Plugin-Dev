@@ -256,8 +256,19 @@ function makeApi(discordJs) {
       const allCommands = require('../../commands').buildCommandList();
 
       const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
-      await rest.put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: allCommands });
-      log.info(`Slash commands registered (${allCommands.map(c => `/${c.name}`).join(', ')}).`);
+      try {
+        await rest.put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: allCommands });
+        log.info(`Slash commands registered (${allCommands.map(c => `/${c.name}`).join(', ')}).`);
+      } catch (err) {
+        // Registration must NEVER take the whole bot down: main() awaits this
+        // and used to exit(1) on any DiscordAPIError (e.g. 50035 Invalid Form
+        // Body when an option lacks `type`), which put the service in a
+        // systemd restart loop and left the dashboard permanently
+        // disconnected. Everything else (webhooks, chat mirroring) works
+        // without guild commands — log and keep booting.
+        log.error('[discord] Slash-command registration failed — continuing without it. ' +
+          'Dashboard /command panel and chat !commands are unaffected.', err.message);
+      }
     },
 
     // Mod-action handler registration stays on the core façade (index.js

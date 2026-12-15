@@ -49,6 +49,18 @@ function _recordLoginFailure(ip) {
 function _resetLoginFailures(ip) { _loginAttempts.delete(ip); }
 
 /**
+ * Only accept same-origin absolute paths as a post-login redirect target.
+ * Anything else (off-site "//evil.com", "https://…", backslashes, control
+ * characters) falls back to '' → the caller then redirects to /dashboard.
+ */
+function _safeRedirect(raw) {
+  const v = String(raw || '');
+  if (!v.startsWith('/') || v.startsWith('//') || v.includes('\\')) return '';
+  if (/[\x00-\x1f\x7f]/.test(v)) return '';
+  return v;
+}
+
+/**
  * Handle an incoming request destined for the dashboard.
  * Returns true if the request was handled, false if it should fall through.
  *
@@ -79,7 +91,9 @@ async function handleRequest(req, res) {
     const fields = _parseFormBody(raw);
     // The redirect field comes from the hidden input in the login form.
     // It preserves where the user originally wanted to go (e.g. /clipcurator).
-    const redirect = fields.redirect || '';
+    // _safeRedirect keeps the "double prefix" bug impossible even if a stale
+    // encoded value (%2Fdashboard) or a hostile target sneaks into the form.
+    const redirect = _safeRedirect(fields.redirect);
     if (fields.password && auth._checkPassword(fields.password)) {
       _resetLoginFailures(ip);
       const token = auth._createSession();
@@ -118,8 +132,10 @@ async function handleRequest(req, res) {
 
   if (!auth._isAuthenticated(req)) {
     // Extract the redirect query param so the login form can preserve it.
+    // Sanitized to a same-origin path; the login page renders it raw
+    // (HTML-escaped) so the browser form-encodes it exactly once.
     const qs = req.url.split('?')[1] || '';
-    const redirectParam = new URLSearchParams(qs).get('redirect') || '';
+    const redirectParam = _safeRedirect(new URLSearchParams(qs).get('redirect'));
     // Session expiry used to return the login page HTML with HTTP 200 for
     // EVERY request, so the SPA's resp.json() threw on the unexpected token
     // and EventSource retried forever under a "Lost connection" bar
@@ -233,4 +249,5 @@ async function handleRequest(req, res) {
   return false;
 }
 
-module.exports = { handleRequest };
+// _safeRedirect is exported for tests (login redirect round trip).
+module.exports = { handleRequest, _safeRedirect };

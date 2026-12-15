@@ -378,12 +378,15 @@ test('dossier reflects recorded data (registry + punishments + colors)', async (
   assert.ok(d.punishments.ongoing, 'dossier shows it is ongoing');
 });
 
-test('dashboard modal exposes the ℹ View info button + panel (#49 wiring)', () => {
+test('dashboard modal shows the dossier immediately, no View info button (#49 wiring)', () => {
   const { buildDashboardPage } = fresh('../src/dashboard/views/dashboard-page');
   const html = buildDashboardPage({});
-  assert.ok(html.includes('mod-info-btn'), 'the Info button exists');
+  assert.ok(!html.includes('mod-info-btn'), 'the View info button is gone (dossier is always open)');
+  assert.ok(html.includes('loadModInfo'), 'the dossier auto-loads when the modal opens');
   assert.ok(html.includes('click-info'), 'the fetch targets the click-info action');
   assert.ok(html.includes('mod-info-body'), 'the dossier panel container exists');
+  assert.ok(!/<div class="mod-info" id="mod-info" hidden>/.test(html),
+    'the dossier panel is NOT hidden — detail is visible immediately');
 });
 
 test('click-info registers its dashboard action', () => {

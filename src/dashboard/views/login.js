@@ -11,9 +11,25 @@
  * file + tiny templating helper would add machinery for negligible gain.
  */
 
+/**
+ * HTML-escape for interpolating untrusted strings into attributes/text.
+ * The redirect hidden field must be HTML-escaped ONLY — NOT
+ * encodeURIComponent'd. The browser URL-encodes form field values itself
+ * when submitting, so a pre-encoded value ("%2Fdashboard") arrives
+ * double-encoded ("%252Fdashboard"), survives the server's single decode
+ * as "%2Fdashboard", and the resulting `302 Location: %2Fdashboard`
+ * resolves relative to /dashboard/login → the browser lands on
+ * /dashboard/dashboard (the "double prefix" bug).
+ */
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
 function buildLoginPage(errorMsg = '', redirect = '') {
   const redirectField = redirect
-    ? `<input type="hidden" name="redirect" value="${encodeURIComponent(redirect)}">`
+    ? `<input type="hidden" name="redirect" value="${escapeHtml(redirect)}">`
     : '';
   return `<!DOCTYPE html>
 <html lang="en">
