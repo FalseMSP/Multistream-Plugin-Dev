@@ -2309,7 +2309,13 @@ ${collisionBrowserJs()}
   const pmfsDetails  = document.getElementById('pmfs-details');
   const pmfsTooltip  = document.getElementById('pmfs-tooltip');
   const pmfsBtn      = document.getElementById('plugin-map-btn');
-  const PM_CORE_IDS  = new Set(['chat', 'pipeline', 'queue', 'discord']);
+  // Synthetic anchor ids ONLY — never a real plugin id. 'discord' used to be
+  // listed here, which rendered the (very real, toggleable) discord plugin as
+  // a hollow core node: once it was disabled and the bot restarted,
+  // loadPlugins() no longer listed it, clicking it said "Core node — click a
+  // plugin for details." and there was no Enable button anywhere. The core
+  // anchors are the non-plugin hubs chat / pipeline / queue.
+  const PM_CORE_IDS  = new Set(['chat', 'pipeline', 'queue']);
 
   let pmGraph = null;        // latest SSE graph payload
   let pmSim   = null;        // d3 force simulation

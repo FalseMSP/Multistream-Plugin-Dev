@@ -104,9 +104,14 @@ function _buildGraph() {
   for (const m of cmdMeta) {
     perOwner.set(m.pluginId, (perOwner.get(m.pluginId) ?? 0) + 1);
   }
-  for (const [owner, n] of perOwner) {
-    if (owner === 'discord') continue;
-    raw.push({ from: owner, to: 'discord', label: `${n} slash command${n === 1 ? '' : 's'}`, flow: 'commands' });
+  // Guard: only draw the dispatcher edges when the discord plugin is actually
+  // loaded — a command edge into a node the graph doesn't have would spawn a
+  // phantom core node with no details panel behind it.
+  if (nodes.has('discord')) {
+    for (const [owner, n] of perOwner) {
+      if (owner === 'discord') continue;
+      raw.push({ from: owner, to: 'discord', label: `${n} slash command${n === 1 ? '' : 's'}`, flow: 'commands' });
+    }
   }
 
   // 5) Discord façade mirror (issue #36): the pipeline's final messages are

@@ -93,6 +93,57 @@ test('unknown plugin id returns null (no silent lie)', () => {
   assert.strictEqual(pluginsMod.setPluginEnabled('does-not-exist', true), null);
 });
 
+test('boot with a disabled id in plugins.json: plugin still loads, is listed, and can be re-enabled', () => {
+  // Regression: disabling a plugin in the map, then restarting, used to SKIP
+  // loading it entirely — it vanished from listPlugins(), the plugin map
+  // rendered it as a synthetic "core" node ("Core node — click a plugin for
+  // details."), and there was no Enable button: the UI could never turn it
+  // back on. (Reported with the discord plugin.)
+  fs.writeFileSync(PLUGINS_JSON, JSON.stringify({ disabled: ['discord'] }));
+  // Snapshot the cache entries we bypass so lazy requires elsewhere
+  // (commands.buildCommandList → require('./plugins/index')) keep seeing the
+  // ORIGINAL singleton after this test.
+  const coreAbs = path.join(ROOT, 'src/plugins/index');
+  const pmAbs   = path.join(ROOT, 'src/plugins/plugin-map');
+  const coreEntry = require.cache[require.resolve(coreAbs)];
+  const pmEntry   = require.cache[require.resolve(pmAbs)];
+  try {
+    // Fresh core registry — plugin modules themselves come from the require
+    // cache, exactly like a real restart re-reading them from disk.
+    delete require.cache[require.resolve(coreAbs)];
+    const freshPlugins = require(coreAbs);
+    freshPlugins.loadPlugins();
+
+    // The plugin must be LISTED (old code: skipped → not in the registry).
+    const discord = freshPlugins.listPlugins().find(p => p.id === 'discord');
+    assert.ok(discord, 'disabled plugin still appears in listPlugins()');
+    assert.strictEqual(discord.enabled, false, 'and reports disabled');
+    assert.ok(freshPlugins.isPluginDisabled('discord'), 'dispatch points bypass it');
+
+    // The graph still renders it as a real plugin node (no phantom core node)
+    // — checked BEFORE re-enabling, while it is still disabled.
+    delete require.cache[require.resolve(pmAbs)];
+    const freshMap = require(pmAbs); // its require('../index') → freshPlugins
+    const graph = freshMap._buildGraph();
+    const node = graph.plugins.find(p => p.id === 'discord');
+    assert.ok(node, 'graph lists discord even while disabled');
+    assert.strictEqual(node.enabled, false);
+
+    // …and the map action can turn it back on (was: "Unknown plugin id").
+    const r = freshPlugins.setPluginEnabled('discord', true);
+    assert.deepStrictEqual(r, { id: 'discord', enabled: true });
+    const saved = JSON.parse(fs.readFileSync(PLUGINS_JSON, 'utf8'));
+    assert.ok(!saved.disabled.includes('discord'), 'plugins.json updated');
+  } finally {
+    // Restore the original registry + map modules so later tests (and their
+    // lazy requires) keep talking to the singleton this file started with.
+    if (coreEntry) require.cache[require.resolve(coreAbs)] = coreEntry;
+    if (pmEntry)   require.cache[require.resolve(pmAbs)]   = pmEntry;
+    if (_hadJson) fs.writeFileSync(PLUGINS_JSON, _backup);
+    else { try { fs.rmSync(PLUGINS_JSON, { force: true }); } catch {} }
+  }
+});
+
 test('plugin-map graph: bundled counted edges + degrees from real wiring', () => {
   // init() the plugins so queue listeners really register with owner tags
   // (loadPlugins alone doesn't call init).

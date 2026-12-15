@@ -76,8 +76,18 @@ function loadPlugins() {
       if (!plugin.id) { log.warn(`[Plugins] Plugin in ${name}/ has no id — skipping`); continue; }
       if (_plugins.find(p => p.id === plugin.id)) continue; // already loaded
       if (disabled.has(plugin.id)) {
-        log.info(`[Plugins] Skipped disabled plugin: ${plugin.id} (plugins.json)`);
+        // Load but keep disabled — the SAME semantics as a runtime
+        // toggle-off (issue #39): the module registers its surfaces and every
+        // dispatch/init point bypasses it via _disabled. Skipping the require
+        // entirely (the old behaviour) made the plugin vanish from
+        // listPlugins() after a restart, so the plugin map rendered it as a
+        // synthetic "core" node ("Core node — click a plugin for details.")
+        // with no Enable button — a plugin disabled in the UI could never be
+        // re-enabled from the UI, and setPluginEnabled() returned
+        // "Unknown plugin id" for it. Now it re-enables like any other.
+        _plugins.push(plugin);
         _disabled.add(plugin.id); // issue #39: reflect in the live registry
+        log.info(`[Plugins] Loaded plugin: ${plugin.id} (disabled via plugins.json)`);
         continue;
       }
       _plugins.push(plugin);
