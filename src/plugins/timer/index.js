@@ -777,4 +777,8 @@ module.exports = {
   async processMessage(msg) {
     return { message: msg };
   },
+
+  // Read-only snapshot for replacement-fields' $timer resolver (and tests) —
+  // same shape the overlay payload carries, no side effects.
+  _getSnapshotForTest() { return _snapshot(); },
 };

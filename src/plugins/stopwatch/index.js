@@ -1227,4 +1227,8 @@ module.exports = {
   async processMessage(msg) {
     return { message: msg };
   },
+
+  // Read-only snapshots for replacement-fields' $stopwatch resolver (and
+  // tests) — same shape the overlay payload carries, no side effects.
+  _getSnapshotsForTest() { return _stopwatches.map(_snapshot); },
 };

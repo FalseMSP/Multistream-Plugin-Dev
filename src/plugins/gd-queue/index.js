@@ -1383,4 +1383,7 @@ module.exports = {
   // Programmatic entry point for the Twitch extension feed registered
   // above (kept for tests / dashboard integrations)
   submitLevel,
+  // Read-only summary for replacement-fields' $queue / $queueOpen
+  // resolvers (and tests) — same data the widget payload carries.
+  _getQueueForTest() { return { entries: _queue.slice(), enabled: _enabled }; },
 };

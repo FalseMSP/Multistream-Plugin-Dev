@@ -579,6 +579,120 @@ test('donation events re-push the slot list (no manual edit needed)', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Second-wave fields: more $things ($title, $uptime, …) + contains operator
+// + condition evaluation display. The user asked for (a) a field-coverage
+// pass over the plugins ("stream title" being the example), and (b) a way
+// to SEE how a condition evaluates — "show a text when stream title has
+// the phrase 'level requests' in it" being the canonical use-case.
+// ─────────────────────────────────────────────────────────────────────────────
+console.log('── second wave: $title & friends, ~ contains, condition evaluation ──');
+
+test('field registry: 17 built-ins registered incl. $title / $uptime / $queue / $poll', () => {
+  const rf = fresh('../src/replacement-fields');
+  rf._resetForTest();
+  const names = rf.listFields().map(f => f.name.toLowerCase());
+  for (const want of ['$title', '$uptime', '$twitchviewers', '$ytviewers', '$peakviewers',
+                       '$ytsubs', '$twitchfollowers', '$timer', '$stopwatch',
+                       '$queue', '$queueopen', '$poll']) {
+    assert.ok(names.includes(want), `registered: ${want}`);
+  }
+  // Offline defaults: every new field resolves to a sane placeholder, never
+  // the raw $name and never an empty string.
+  const out = rf.applyFields('[$title][$uptime][$queue][$poll]');
+  assert.ok(!out.includes('$'), 'no unresolved field left in: ' + out);
+  assert.ok(out.includes('no title'), '$title offline default');
+  assert.ok(out.includes('offline'), '$uptime offline default');
+  rf._resetForTest();
+});
+
+test('new $fields degrade to placeholders when their plugin is absent', () => {
+  // Fresh registry where the timer plugin was never required: $timer must
+  // resolve (to something, not the raw $timer) rather than throw — the
+  // resolver pattern is require-inside-try.
+  const rf = fresh('../src/replacement-fields');
+  rf._resetForTest();
+  const out = rf.applyFields('$timer / $stopwatch / $ytSubs / $twitchFollowers');
+  assert.ok(!out.includes('$timer') && !out.includes('$stopwatch'),
+    'resolvers degrade, raw names never leak: ' + out);
+  rf._resetForTest();
+});
+
+test('$title ~ "level requests": gates on the phrase, case-insensitive, unquoted OK', () => {
+  const rf = fresh('../src/replacement-fields');
+  rf._resetForTest();
+  const ost = fresh('../src/plugins/onscreen-text');
+  ost._resetForTest();
+  // Simulate the live title (tests override the field; the real resolver
+  // reads stream-info's snapshot).
+  rf.registerField('$title', () => '🔴 LIVE — GD LEVEL REQUESTS + viewer games!', {});
+  ost._setStateForTest([
+    { text: 'request time',   condition: '$title ~ "level requests"' },   // quoted
+    { text: 'no requests',    condition: '$title ~ "karaoke"' },           // phrase absent
+    { text: 'uppercase rule', condition: '$title ~ LEVEL REQUESTS' },      // unquoted + case
+    { text: 'negated',        condition: '$title !~ "level requests"' },   // not-contains
+  ]);
+  const p = ost._payload();
+  assert.strictEqual(p.messages[0].conditionOk, true,  'phrase present → ~ passes');
+  assert.strictEqual(p.messages[1].conditionOk, false, 'phrase absent → ~ fails');
+  assert.strictEqual(p.messages[2].conditionOk, true,  'case-insensitive + unquoted value');
+  assert.strictEqual(p.messages[3].conditionOk, false, '!~ inverts: present → fails');
+  // Only the passing entries are in the rotation.
+  const texts = p.slots.map(s => s.text);
+  assert.ok(texts.includes('request time') && texts.includes('uppercase rule'));
+  assert.ok(!texts.includes('no requests') && !texts.includes('negated'));
+  // AND-composition still works with ~ clauses.
+  ost._setStateForTest([{ text: 'combo', condition: 'game != "VALORANT" $title ~ "level requests"' }]);
+  assert.strictEqual(ost._payload().messages[0].conditionOk, true, '~ ANDs with #55 clauses');
+  ost._resetForTest();
+  rf._resetForTest();
+});
+
+test('conditionExplain: per-clause breakdown with live values reaches the payload', () => {
+  const rf = fresh('../src/replacement-fields');
+  rf._resetForTest();
+  const ost = fresh('../src/plugins/onscreen-text');
+  ost._resetForTest();
+  rf.registerField('$title', () => 'Viewer LEVEL REQUESTS night', {});
+  ost._setStateForTest([
+    { text: 'a', condition: '$title ~ "level requests"' },
+    { text: 'b', condition: 'totally ~~ bogus ~~ clause' },   // malformed — visible, not silent
+  ]);
+  const p = ost._payload();
+  const e0 = p.messages[0].conditionExplain;
+  assert.ok(Array.isArray(e0) && e0.length === 1, 'one clause record');
+  assert.strictEqual(e0[0].field, '$title');
+  assert.strictEqual(e0[0].op, '~');
+  assert.strictEqual(e0[0].want, 'level requests');
+  assert.strictEqual(e0[0].have, 'Viewer LEVEL REQUESTS night', 'live value carried for the UI');
+  assert.strictEqual(e0[0].pass, true);
+  // Malformed clause: malformed flag set (the UI renders the ⚠ typo row),
+  // and the rule still PASSES (ignored, never hides on a typo).
+  const e1 = p.messages[1].conditionExplain;
+  assert.ok(e1.some(c => c.malformed), 'malformed clause flagged in the breakdown');
+  assert.strictEqual(p.messages[1].conditionOk, true, 'malformed clause ignored → rule passes');
+  // No condition → no explain array (null, not []).
+  ost._setStateForTest([{ text: 'c' }]);
+  assert.strictEqual(ost._payload().messages[0].conditionExplain, null);
+  ost._resetForTest();
+  rf._resetForTest();
+});
+
+test('regression: original #55 grammar unaffected by the new operators', () => {
+  const ost = fresh('../src/plugins/onscreen-text');
+  ost._resetForTest();
+  ost._setStateForTest([
+    { text: 'a', condition: 'game = "VALORANT"' },
+    { text: 'b', condition: 'LIVE = "TRUE"' },
+    { text: 'c', condition: 'game != "VALORANT"' },
+  ]);
+  const p = ost._payload();
+  assert.strictEqual(p.messages[0].conditionOk, false, 'game = still fails offline');
+  assert.strictEqual(p.messages[1].conditionOk, false, 'live = true still fails offline');
+  assert.strictEqual(p.messages[2].conditionOk, true,  'game != still passes offline');
+  ost._resetForTest();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 // #54 — reminder-editor widget (same structure as onscreen-text)
 // ─────────────────────────────────────────────────────────────────────────────
 console.log('── #54: reminder messages widget (same structure) ──');

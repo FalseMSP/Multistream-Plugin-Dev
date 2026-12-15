@@ -22,6 +22,18 @@
  *                  (username + formatted amount — super chats, bits, subs)
  *   $recentSub   → the last sub / resub / member event (username + tier)
  *
+ * Second wave (field-coverage pass over the plugin stack):
+ *   $title       → stream-info's current stream title ("no title" offline)
+ *   $twitchViewers / $ytViewers → the per-platform viewer split (issue #41)
+ *   $peakViewers → peak combined viewers of the current (or last) session
+ *   $uptime      → "2h 14m" since the stream went live ("offline" otherwise)
+ *   $ytSubs / $twitchFollowers → sub-counter's two counts, one per field
+ *   $timer       → countdown timer's remaining "mm:ss" (— when unset)
+ *   $stopwatch   → first stopwatch's elapsed "h:mm:ss" (— when none)
+ *   $queue       → gd-queue "3 waiting" summary ("queue closed" / "empty")
+ *   $queueOpen   → "open" | "closed" — gd-queue's state, for conditions
+ *   $poll        → active poll's question ("no poll" otherwise)
+ *
  * Field syntax: "$name", case-insensitive, longest-name-wins when one field
  * name is a prefix of another. Unknown fields are left untouched (so a
  * literal "$5" in a message survives unless someone registers "$5").
@@ -191,6 +203,122 @@ function _builtinSubs() {
   return `${fmt(yt)} subs · ${fmt(tw)} followers`;
 }
 
+// ── Second-wave built-ins (field-coverage pass over the plugin stack) ────────
+//
+// Same pattern as the first wave: every resolver reads an EXISTING module's
+// in-memory state lazily (require inside the function, optional-chained
+// accessors, try/catch degrade to a placeholder string). Nothing new polls
+// anything; a missing plugin means the field resolves to its placeholder,
+// never crashes the host text.
+
+/** Current stream title from the live snapshot ("no title" while offline). */
+function _builtinTitle() {
+  const si = require('./stream-info');
+  const t = si.getSnapshot()?.title;
+  return (typeof t === 'string' && t.trim()) ? t : 'no title';
+}
+
+/** "1,234" — Twitch-only live viewers from the snapshot's split. */
+function _builtinTwitchViewers() {
+  const si = require('./stream-info');
+  return si.getSnapshot()?.twitchViewers ?? 0;
+}
+
+/** "567" — YouTube-only live viewers from the snapshot's split. */
+function _builtinYtViewers() {
+  const si = require('./stream-info');
+  return si.getSnapshot()?.ytViewers ?? 0;
+}
+
+/** Peak combined viewers of the current session, else the last frozen one. */
+function _builtinPeakViewers() {
+  const si = require('./stream-info');
+  const cur = si.getCurrentSession() ?? si.getLastSession();
+  return cur?.peak?.v ?? 0;
+}
+
+/** "2h 14m" since the stream started ("offline" while not live). */
+function _builtinUptime() {
+  const si = require('./stream-info');
+  const startedAt = si.getSnapshot()?.startedAt;
+  if (!startedAt || !si.isLive()) return 'offline';
+  const ms = Date.now() - started;
+  if (ms < 0) return 'just started';
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+/** "12,345" — sub-counter's displayed YT sub count alone ("—" pre-poll). */
+function _builtinYtSubs() {
+  try {
+    const n = require('./plugins/sub-counter')._getDisplayedForTest?.();
+    return n == null ? '—' : Number(n).toLocaleString('en-US');
+  } catch { return '—'; }
+}
+
+/** "34,567" — sub-counter's Twitch follower count alone ("—" pre-poll). */
+function _builtinTwitchFollowers() {
+  try {
+    const n = require('./plugins/sub-counter')._getFollowersForTest?.();
+    return n == null ? '—' : Number(n).toLocaleString('en-US');
+  } catch { return '—'; }
+}
+
+/** "mm:ss" remaining on the countdown timer (— while unset / finished). */
+function _builtinTimer() {
+  let snap = null;
+  try { snap = require('./plugins/timer')._getSnapshotForTest?.(); } catch { /* plugin absent */ }
+  if (!snap) return '—';
+  const ms = snap.running && snap.baseTimestamp != null
+    ? snap.baseRemainingMs - (Date.now() - snap.baseTimestamp)
+    : snap.baseRemainingMs;
+  if (ms <= 0) return '00:00';
+  const s = Math.ceil(ms / 1000);
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  return `${mm}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** "h:mm:ss" elapsed on the FIRST stopwatch (— when none exists). */
+function _builtinStopwatch() {
+  let list = null;
+  try { list = require('./plugins/stopwatch')._getSnapshotsForTest?.(); } catch { /* plugin absent */ }
+  const sw = Array.isArray(list) ? list[0] : null;
+  if (!sw) return '—';
+  const ms = sw.running && sw.baseTimestamp != null
+    ? sw.baseElapsedMs + (Date.now() - sw.baseTimestamp)
+    : sw.baseElapsedMs;
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
+  return `${h}:${mm}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/** "3 waiting" — gd-queue summary ("queue closed" / "queue empty"). */
+function _builtinQueue() {
+  let q = null;
+  try { q = require('./plugins/gd-queue')._getQueueForTest?.(); } catch { /* plugin absent */ }
+  if (!q) return '—';
+  if (!q.enabled) return 'queue closed';
+  const n = q.entries.length;
+  return n === 0 ? 'queue empty' : `${n} waiting`;
+}
+
+/** "open" | "closed" — gd-queue's gate state, for conditions like $queueOpen = open. */
+function _builtinQueueOpen() {
+  let q = null;
+  try { q = require('./plugins/gd-queue')._getQueueForTest?.(); } catch { /* plugin absent */ }
+  if (!q) return '—';
+  return q.enabled ? 'open' : 'closed';
+}
+
+/** Active poll's question ("no poll" when none is running). */
+function _builtinPoll() {
+  let p = null;
+  try { p = require('./plugins/poll')._getActiveForTest?.(); } catch { /* plugin absent */ }
+  return p?.title ?? 'no poll';
+}
+
 // ── Recent donation / sub tracking ─────────────────────────────────────────────
 //
 // The queue is the single choke point every donation (Twitch bits/subs AND
@@ -281,6 +409,19 @@ registerField('$game',       _builtinGame,       { description: 'game / category
 registerField('$subs',       _builtinSubs,        { description: 'YouTube subs + Twitch followers (live counters)', builtin: true });
 registerField('$recentDono', _builtinRecentDono, { description: 'most recent donation (super chat / bits)', builtin: true });
 registerField('$recentSub',  _builtinRecentSub,  { description: 'most recent sub / member event', builtin: true });
+// Second wave — same contract, one line per field (see the resolvers above).
+registerField('$title',         _builtinTitle,         { description: 'current stream title', builtin: true });
+registerField('$twitchViewers', _builtinTwitchViewers, { description: 'Twitch-only live viewers', builtin: true });
+registerField('$ytViewers',     _builtinYtViewers,     { description: 'YouTube-only live viewers', builtin: true });
+registerField('$peakViewers',   _builtinPeakViewers,   { description: 'peak combined viewers this stream (or last)', builtin: true });
+registerField('$uptime',        _builtinUptime,        { description: 'time since the stream went live, e.g. "2h 14m"', builtin: true });
+registerField('$ytSubs',        _builtinYtSubs,        { description: 'YouTube subscriber count alone', builtin: true });
+registerField('$twitchFollowers', _builtinTwitchFollowers, { description: 'Twitch follower count alone', builtin: true });
+registerField('$timer',         _builtinTimer,         { description: 'countdown timer remaining, mm:ss', builtin: true });
+registerField('$stopwatch',     _builtinStopwatch,     { description: 'first stopwatch elapsed, h:mm:ss', builtin: true });
+registerField('$queue',         _builtinQueue,         { description: 'level queue summary, e.g. "3 waiting"', builtin: true });
+registerField('$queueOpen',     _builtinQueueOpen,     { description: '"open" or "closed" — level queue state', builtin: true });
+registerField('$poll',          _builtinPoll,          { description: 'active poll question', builtin: true });
 
 // ── Test hooks ────────────────────────────────────────────────────────────────
 
@@ -292,6 +433,18 @@ function _resetForTest() {
   registerField('$subs',       _builtinSubs,        { description: 'YouTube subs + Twitch followers (live counters)', builtin: true });
   registerField('$recentDono', _builtinRecentDono, { description: 'most recent donation (super chat / bits)', builtin: true });
   registerField('$recentSub',  _builtinRecentSub,  { description: 'most recent sub / member event', builtin: true });
+  registerField('$title',         _builtinTitle,         { description: 'current stream title', builtin: true });
+  registerField('$twitchViewers', _builtinTwitchViewers, { description: 'Twitch-only live viewers', builtin: true });
+  registerField('$ytViewers',     _builtinYtViewers,     { description: 'YouTube-only live viewers', builtin: true });
+  registerField('$peakViewers',   _builtinPeakViewers,   { description: 'peak combined viewers this stream (or last)', builtin: true });
+  registerField('$uptime',        _builtinUptime,        { description: 'time since the stream went live, e.g. "2h 14m"', builtin: true });
+  registerField('$ytSubs',        _builtinYtSubs,        { description: 'YouTube subscriber count alone', builtin: true });
+  registerField('$twitchFollowers', _builtinTwitchFollowers, { description: 'Twitch follower count alone', builtin: true });
+  registerField('$timer',         _builtinTimer,         { description: 'countdown timer remaining, mm:ss', builtin: true });
+  registerField('$stopwatch',     _builtinStopwatch,     { description: 'first stopwatch elapsed, h:mm:ss', builtin: true });
+  registerField('$queue',         _builtinQueue,         { description: 'level queue summary, e.g. "3 waiting"', builtin: true });
+  registerField('$queueOpen',     _builtinQueueOpen,     { description: '"open" or "closed" — level queue state', builtin: true });
+  registerField('$poll',          _builtinPoll,          { description: 'active poll question', builtin: true });
   _recentDono = null;
   _recentSub  = null;
 }

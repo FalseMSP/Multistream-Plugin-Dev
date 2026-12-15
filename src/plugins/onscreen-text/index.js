@@ -71,6 +71,18 @@ const MAX_TEXT_LEN  = 300;   // one line of onscreen text, not an essay
 const MAX_GROUP_LEN = 40;    // a group tag, not a paragraph
 const MAX_COND_LEN  = 200;   // a visibility rule, not a program
 
+// Condition heartbeat cadence (second-wave fields follow-up): re-check
+// conditions this often while any unhidden message has one. 5 s is well
+// under the shortest rotation period (3 s is possible but 5 s keeps a
+// gated message appearing promptly after a $poll / $queue / $timer change
+// without a push storm; the heartbeat itself is a no-op when nothing
+// changed — see _init).
+const COND_HEARTBEAT_MS = 5000;
+
+// Last [conditionOk, conditionExplain] per message, for the heartbeat's
+// push-only-on-change check (stringified comparison).
+let _lastCondSnapshot = null;
+
 // ── State ────────────────────────────────────────────────────────────────────
 
 /**
@@ -87,9 +99,13 @@ const MAX_COND_LEN  = 200;   // a visibility rule, not a program
  *   live = true | live = false
  *   $recentDono != "no donations yet"
  *   $subs > 100
+ *   $title ~ "level requests"     only while the stream title CONTAINS the
+ *                                 phrase (case-insensitive) — the canonical
+ *                                 contains use-case; !~ negates it.
  * Any registered replacement field ($game, $viewcount, $recentDono, $recentSub,
- * $subs, plugin-registered ones…) can be the LEFT side of a clause, compared
- * with = / != (string, case-insensitive) or > / >= / < / <= (numeric —
+ * $title, $subs, plugin-registered ones…) can be the LEFT side of a clause,
+ * compared with = / != (string, case-insensitive), ~ / !~ (contains /
+ * not-contains, case-insensitive substring), or > / >= / < / <= (numeric —
  * non-numeric field values fail the comparison). Quoted or bare values;
  * unknown fields / malformed clauses are ignored (treated as always-true);
  * the raw rule string is kept verbatim in state and shown in the dashboard row.
@@ -202,42 +218,82 @@ function _streamState() {
  *                                            comparison is string-based for
  *                                            = / != (case-insensitive) and
  *                                            numeric for the ordering ops.
+ *   $field     ~  value                    — contains: the live field value
+ *                                            CONTAINS value as a substring
+ *                                            (case-insensitive). The canonical
+ *                                            example: "$title ~ \"level requests\""
+ *                                            — show a message only while the
+ *                                            stream title has that phrase in it.
+ *   $field     !~ value                    — does not contain (negation).
+ *
  * @param {{ condition?: string }} entry
  * @param {{ game: string|null, live: boolean }} [state] current stream state
  */
 function _conditionPasses(entry, state = _streamState()) {
   const rule = entry?.condition;
   if (typeof rule !== 'string' || !rule.trim()) return true;
+  for (const verdict of _explainCondition(rule, state)) {
+    if (verdict.pass === false) return false;
+  }
+  return true;
+}
+
+/**
+ * Per-clause breakdown of one condition rule against the given stream
+ * state — the dashboard's "why is it off right now?" view. Returns one
+ * record per clause, in order:
+ *   { raw, field, op, want, have, pass, malformed }
+ * `malformed: true` marks a clause the grammar couldn't parse (treated as
+ * always-true by _conditionPasses — surfaced here so a typo is VISIBLE in
+ * the UI instead of silently passing). `have` is the live field value the
+ * clause was evaluated against, `want` the (lowercased) literal.
+ * @param {string} rule
+ * @param {{ game: string|null, live: boolean }} [state]
+ * @returns {Array<{raw: string, field: string, op: string, want: string, have: string, pass: boolean, malformed?: boolean}>}
+ */
+function _explainCondition(rule, state = _streamState()) {
+  const out = [];
+  if (typeof rule !== 'string' || !rule.trim()) return out;
   for (const clause of rule.split(/\s+(?=(?:game|live|\$)\b)/i)) {
-    const m = /^\s*(game|live|\$[A-Za-z0-9_]+)\s*(!?=|!=|>=?|<=?)\s*"?([^"]*?)"?\s*$/i.exec(clause);
-    if (!m) continue;                     // malformed clause — ignored
+    // !~ (not-contains) must be matched BEFORE the bare = / != alternation
+    // — otherwise "!~" is never a valid operator token and the clause is
+    // dropped as malformed, silently passing as always-true.
+    const m = /^\s*(game|live|\$[A-Za-z0-9_]+)\s*(!~|~|!?=|!=|>=?|<=?)\s*"?([^"]*?)"?\s*$/i.exec(clause);
+    if (!m) {
+      out.push({ raw: clause.trim(), field: '', op: '', want: '', have: '', pass: true, malformed: true });
+      continue;
+    }
     const field = m[1].toLowerCase();
-    const op    = m[2];
+    const op    = m[2].toLowerCase();
     const want  = m[3].trim().toLowerCase();
     const have  = field.startsWith('$')
       ? replacementFields.applyFields(field) // resolve the live field value
       : field === 'game'
         ? String(state.game ?? '')
         : String(state.live);
-    if (field.startsWith('$')) {
+    let pass = true;
+    // Contains / not-contains — substring, case-insensitive, both #55
+    // fields and $fields. Runs before the numeric branch: ~ is its own op.
+    if (op === '~' || op === '!~') {
+      const has = have.toLowerCase().includes(want);
+      pass = op === '~' ? has : !has;
+    } else if (field.startsWith('$') && (op === '>' || op === '>=' || op === '<' || op === '<=')) {
       // Numeric ordering ops for $fields ("$subs > 100"): both sides must
       // parse as numbers, else the clause fails (never half-match text).
       const a = Number(String(have).replace(/,/g, '').trim());
       const b = Number(want.replace(/,/g, '').trim());
-      if (op === '>' || op === '>=' || op === '<' || op === '<=') {
-        if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-        if ((op === '>'  && !(a >  b)) ||
-            (op === '>=' && !(a >= b)) ||
-            (op === '<'  && !(a <  b)) ||
-            (op === '<=' && !(a <= b))) return false;
-        continue;
-      }
+      pass = Number.isFinite(a) && Number.isFinite(b) &&
+        ((op === '>'  && a >  b) ||
+         (op === '>=' && a >= b) ||
+         (op === '<'  && a <  b) ||
+         (op === '<=' && a <= b));
+    } else {
+      // = / !=: string comparison, case-insensitive (both #55 fields and $fields).
+      pass = op.includes('!') ? have.toLowerCase() !== want : have.toLowerCase() === want;
     }
-    // = / !=: string comparison, case-insensitive (both #55 fields and $fields).
-    const ok = op.includes('!') ? have.toLowerCase() !== want : have.toLowerCase() === want;
-    if (!ok) return false;
+    out.push({ raw: clause.trim(), field, op, want, have, pass });
   }
-  return true;
+  return out;
 }
 
 /**
@@ -291,6 +347,11 @@ function _payload() {
       // Per-row live verdict (#55): the dashboard shows "off right now" for
       // entries whose condition currently fails.
       conditionOk: _conditionPasses(e, state),
+      // Per-clause evaluation breakdown (contains-op follow-up): the
+      // dashboard renders each clause as "field → current value → op →
+      // verdict" so the operator sees WHY a rule is off right now (and
+      // sees a typo'd clause instead of it silently passing).
+      conditionExplain: e.condition ? _explainCondition(e.condition, state) : null,
     })),
     slots,
     index:   _state.index,
@@ -696,6 +757,16 @@ dashboard.registerWidget('onscreen-text', {
         '.os-preview{font-size:10px;color:var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}' +
         '.os-cond{font-size:10px;color:var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}' +
         '.os-cond.off{color:#f59e0b}' +
+        // Per-clause condition evaluation (contains-op follow-up): indented
+        // mono rows under the chip — one per clause, live value included.
+        '.os-evaluate{margin:1px 0 2px 14px;display:flex;flex-direction:column;gap:1px;max-width:100%}' +
+        '.os-ev-clause{font-size:10px;font-family:var(--mono);color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+        '.os-ev-clause .os-ev-field{color:var(--accent);font-weight:600}' +
+        '.os-ev-clause .os-ev-val{color:var(--fg)}' +
+        '.os-ev-clause .os-ev-verdict{font-weight:700;color:#4ade80}' +
+        '.os-ev-clause.fail .os-ev-verdict{color:#f87171}' +
+        '.os-ev-clause.fail{color:#f87171}' +
+        '.os-ev-clause.malformed{color:#f59e0b}' +
         '.os-edit{display:flex;flex-direction:column;gap:4px;padding:4px 6px;border:1px dashed var(--accent);border-radius:4px}' +
         '.os-edit input{padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font-size:11px;font-family:var(--mono)}' +
         '.os-edit .os-edit-btns{display:flex;gap:4px}' +
@@ -719,12 +790,36 @@ dashboard.registerWidget('onscreen-text', {
       // Issue #55 — condition chip: the raw rule + its live verdict. Rules
       // that currently fail read amber ("off right now") so the operator
       // can tell a hidden message from a gated one at a glance.
+      //
+      // Contains-op follow-up — per-clause evaluation: under the chip,
+      // every clause renders as "field → live value → op → verdict" so the
+      // operator sees WHY a rule is off (e.g. '$title ~ "level requests"'
+      // with the live title shown next to it), and a clause the grammar
+      // couldn't parse shows as a visible TYPO warning instead of
+      // silently passing as always-true.
+      var explainHtml = '';
+      if (m.condition && Array.isArray(m.conditionExplain) && m.conditionExplain.length) {
+        var rows = m.conditionExplain.map(function (c) {
+          if (c.malformed) {
+            return '<div class="os-ev-clause malformed">⚠ typo — not a valid clause (ignored): ' + esc(c.raw) + '</div>';
+          }
+          var opLabel = c.op === '~' ? 'contains' : c.op === '!~' ? 'does not contain' : c.op;
+          return '<div class="os-ev-clause' + (c.pass ? '' : ' fail') + '">' +
+              '<span class="os-ev-field">' + esc(c.field) + '</span> is ' +
+              '<span class="os-ev-val">"' + esc(c.have) + '"</span> · ' +
+              esc(opLabel) + ' "' + esc(c.want) + '" → ' +
+              '<span class="os-ev-verdict">' + (c.pass ? 'pass' : 'fail') + '</span>' +
+            '</div>';
+        }).join('');
+        explainHtml = '<div class="os-evaluate">' + rows + '</div>';
+      }
       var condHtml = m.condition
         ? '<div class="os-cond' + (m.conditionOk === false ? ' off' : '') + '" title="' +
             (m.conditionOk === false
               ? 'condition currently fails — not in the rotation'
               : 'condition passes — in the rotation') +
-            '">⏱ ' + esc(m.condition) + (m.conditionOk === false ? ' (off right now)' : '') + '</div>'
+            '">⏱ ' + esc(m.condition) + (m.conditionOk === false ? ' (off right now)' : '') + '</div>' +
+          explainHtml
         : '';
       return '<div class="os-row" draggable="true" data-row="' + i + '" style="' + (hid ? 'opacity:.45;' : '') + '">' +
           '<span class="os-num">' + String(i + 1) + '</span>' +
@@ -773,7 +868,7 @@ dashboard.registerWidget('onscreen-text', {
           'style="width:90px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font-size:12px">' +
         '<button id="onscreen-text-add-btn" style="padding:6px 10px;border:none;border-radius:4px;background:var(--accent);color:var(--bg);cursor:pointer;font-size:12px;font-weight:600">Add</button>' +
       '</div>' +
-      '<div class="os-hint">Drag a row ONTO another to group them · top/bottom edge to place as a single (edge inside a group reorders within it) · drag a group header (⠿) to move the whole block · ✎ edits text / group / condition · double-click a group name to rename · conditions (#55) e.g. <b>game != "VALORANT"</b> or <b>live = true</b> · type <b>$</b> for live replacement fields ($viewcount, $game, …).</div>' +
+      '<div class="os-hint">Drag a row ONTO another to group them · top/bottom edge to place as a single (edge inside a group reorders within it) · drag a group header (⠿) to move the whole block · ✎ edits text / group / condition · double-click a group name to rename · conditions (#55) e.g. <b>game != "VALORANT"</b>, <b>live = true</b>, <b>$title ~ "level requests"</b> (contains), <b>$recentDono != "no donations yet"</b>, <b>$subs &gt; 100</b> · operators: = != ~ (contains) !~ &gt; &gt;= &lt; &lt;= · type <b>$</b> for live replacement fields ($viewcount, $title, $recentDono, …).</div>' +
       '</div>';
 
     el.innerHTML = html;
@@ -901,7 +996,7 @@ dashboard.registerWidget('onscreen-text', {
       box.innerHTML =
         '<input type="text" maxlength="300" data-f="text" value="' + esc(m.text) + '" placeholder="Message text (type $ for fields)">' +
         '<input type="text" maxlength="40" data-f="group" value="' + esc(m.group || '') + '" placeholder="Group (blank = ungrouped)">' +
-        '<input type="text" maxlength="200" data-f="condition" value="' + esc(m.condition || '') + '" placeholder="Condition, e.g. game != &quot;VALORANT&quot;">' +
+        '<input type="text" maxlength="200" data-f="condition" value="' + esc(m.condition || '') + '" placeholder="Condition, e.g. $title ~ &quot;level requests&quot; or game != &quot;VALORANT&quot;">' +
         '<div class="os-edit-btns">' +
           '<button data-save style="background:var(--accent);color:var(--bg)">✓ Save</button>' +
           '<button data-cancel style="background:var(--surface2);color:var(--muted);border:1px solid var(--border)">✕ Cancel</button>' +
@@ -1133,6 +1228,24 @@ function _init() {
   try {
     require('../../stream-info').onStreamEvent(() => _notify());
   } catch { /* stream-info unavailable in isolated plugin tests */ }
+  // Condition heartbeat (second-wave fields): $timer / $queue / $poll /
+  // $stopwatch values move on their own plugins' chat commands and dashboard
+  // actions — no shared event bus exists to hook (gd-queue alone has a dozen
+  // separate _notify sites). Rather than wiring listeners into every
+  // producer, ONE light heartbeat re-evaluates conditions while any message
+  // actually HAS a condition, same pattern the timer plugin uses for its
+  // overlay. It skips the rebuild entirely when no condition exists (the
+  // common case) and only pushes when the verdict actually flipped or a
+  // $field value inside a condition changed, so idle rotations stay quiet.
+  setInterval(() => {
+    if (!_state.messages.some(e => e.condition && !e.hidden)) return;
+    const data = _payload();
+    if (JSON.stringify(data.messages.map(m => [m.conditionOk, m.conditionExplain])) !==
+        JSON.stringify(_lastCondSnapshot)) {
+      _lastCondSnapshot = data.messages.map(m => [m.conditionOk, m.conditionExplain]);
+      _notify();
+    }
+  }, COND_HEARTBEAT_MS).unref?.();
   log.info(
     `[onscreen-text] Loaded ${_state.messages.length} message(s), slot ${_state.index + 1} ` +
     `— rotating every ${ROTATE_MS() / 1000}s (obs: http://127.0.0.1:2999/onscreen-text)`
@@ -1183,6 +1296,8 @@ module.exports = {
   _hideMessage,
   _buildSlots,
   _payload,
+  _conditionPasses,
+  _explainCondition,
   _resetForTest() {
     _state = { messages: [], index: 0 };
     try { fs.unlinkSync(STATE_FILE); } catch {}

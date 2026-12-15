@@ -592,4 +592,8 @@ module.exports = {
   processMessage,
   commands: [commandPoll],
   handleInteraction,
+
+  // Read-only accessor for replacement-fields' $poll resolver (and tests):
+  // the active poll's title (null when none is running).
+  _getActiveForTest() { return _active ? { title: _active.title } : null; },
 };

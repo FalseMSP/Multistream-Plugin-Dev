@@ -57,8 +57,8 @@
      blank band — the pop-out. The fix is in render(): each copy holds
      k = ceil(viewportH / copyH) repetitions of the list (k ≥ 1), so a
      copy is always at least viewport-tall and every phase of the loop
-     shows content everywhere in the frame. Repetition happens INSIDE
-     each .copy, so the two-copy strip math is untouched.
+         shows content everywhere in the frame. Repetition happens INSIDE
+         each .copy, so the two-copy strip math is untouched. */
 
   .wheel {
     height: 100%;

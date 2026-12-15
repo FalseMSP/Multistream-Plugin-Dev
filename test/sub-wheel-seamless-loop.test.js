@@ -179,4 +179,46 @@ test('sub-wheel plugin still pushes the same payload shape', () => {
   assert.ok(typeof data.updatedAt === 'number', 'updatedAt still shipped (display-only)');
 });
 
+console.log('── rotation regression: the browser must SEE the animation rules ──');
+
+test('CSS comments are balanced — no rule can be swallowed by an open /*', () => {
+  // The bug this guards against (introduced alongside the Follow-up 2
+  // notes, reported as "sub wheel isn't rotating"): a paragraph was
+  // appended into the <style> block's big doc comment and the closing */
+  // before `.wheel {` got lost. The next */ sat 60 lines later, so the
+  // browser parsed `.wheel`, `.strip` AND the `animation: wheel-scroll`
+  // rule as comment text — the keyframes existed but nothing referenced
+  // them, and every string-match test kept passing because the RAW file
+  // still contained the words. This test counts comment delimiters the
+  // way a CSS parser sees them: every /* must have a matching */.
+  const css = HTML.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
+  assert.ok(css, '<style> block found');
+  let open = 0, depth = 0, swallowDepth = 0;
+  for (let i = 0; i < css.length - 1; i++) {
+    if (css[i] === '/' && css[i + 1] === '*') { depth++; open++; i++; }
+    else if (css[i] === '*' && css[i + 1] === '/') { depth--; i++; }
+    if (depth < 0) throw new Error('*/ with no matching /*');
+    if (depth > swallowDepth) swallowDepth = depth;   // deepest nesting seen
+  }
+  assert.strictEqual(depth, 0,
+    `${open} comment block(s), last one never closed — everything after it is invisible to the browser`);
+  assert.strictEqual(swallowDepth, 1, 'comments must not nest');
+});
+
+test('after comment-stripping, the strip rule still carries the animation', () => {
+  // Parse like the BROWSER: strip /* … */ spans FIRST, then match rules.
+  // This is the test that would have caught the swallowed-animation bug
+  // (the raw-HTML asserts above all passed while the wheel stood still).
+  const css = (HTML.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const strip = css.match(/\.strip\s*{([^}]*)}/)?.[1] ?? '';
+  assert.ok(/animation:\s*wheel-scroll/.test(strip),
+    '.strip rule survives comment parsing and still references wheel-scroll');
+  const wheel = css.match(/\.wheel\s*{([^}]*)}/)?.[1] ?? '';
+  assert.ok(/overflow:\s*hidden/.test(wheel),
+    '.wheel rule survives comment parsing (overflow clip)');
+  assert.ok(/@keyframes\s+wheel-scroll/.test(css),
+    'wheel-scroll keyframes survive comment parsing');
+});
+
 run();
