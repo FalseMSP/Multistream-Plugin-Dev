@@ -170,20 +170,44 @@ test('plugin-map graph: bundled counted edges + degrees from real wiring', () =>
       'kind counts sum to the bundled count');
     // Flow category (follow-up: visualize the flow of DATA, not just
     // relationships): every edge and every kind is tagged with one of the
-    // five categories the map colors + animates.
-    const FLOWS = ['pipeline', 'queue', 'points', 'commands', 'mirror'];
+    // six categories the map colors + animates.
+    const FLOWS = ['pipeline', 'queue', 'points', 'commands', 'mirror', 'data'];
     assert.ok(FLOWS.includes(e.flow), `edge flow category present (${e.flow})`);
     for (const k of e.kinds) assert.ok(FLOWS.includes(k.flow), 'kind flow category');
   }
-  // All five categories really occur in a booted graph.
+  // All six categories really occur in a booted graph.
   const flowsSeen = new Set(graph.edges.map(e => e.flow));
-  for (const f of ['pipeline', 'queue', 'points', 'commands', 'mirror']) {
+  for (const f of ['pipeline', 'queue', 'points', 'commands', 'mirror', 'data']) {
     assert.ok(flowsSeen.has(f), `flow category ${f} occurs`);
   }
   // The points bridge targets the plugin's REGISTERED id ('yt-points', not
   // the 0yt-points folder name).
   assert.ok(graph.edges.some(e => e.flow === 'points' && e.from === 'yt-points'),
     'points bridge edge from yt-points');
+
+  // ── connection-mapping follow-up: declared runtime deps (contextDeps) ──
+  // sub-counter declares twitch/youtube as HARD data deps and discord as
+  // OPTIONAL (renames only) — the wiring the registries can't see, which is
+  // why disabling discord "mysteriously" killed its data fetches before.
+  const sc = graph.plugins.find(p => p.id === 'sub-counter');
+  assert.ok(Array.isArray(sc.contextDeps) && sc.contextDeps.length > 0,
+    'sub-counter lists its context deps');
+  const scYt = graph.edges.find(e => e.from === 'sub-counter' && e.to === 'youtube');
+  assert.ok(scYt, 'sub-counter→youtube data edge exists');
+  assert.strictEqual(scYt.flow, 'data');
+  assert.ok(scYt.kinds.some(k => /subscriber count/i.test(k.label)), 'labelled');
+  // The discord dep bundles into the slash-command edge while discord is
+  // enabled — assert on the KIND (the map tooltip lists kinds), and on the
+  // edge-level optional flag flipping when the command kind drops out.
+  const scDisc = graph.edges.find(e => e.from === 'sub-counter' && e.to === 'discord');
+  assert.ok(scDisc, 'sub-counter→discord edge exists');
+  const renameKind = scDisc.kinds.find(k => /channel renames/i.test(k.label));
+  assert.ok(renameKind, 'discord dep listed as a kind (channel renames only)');
+  assert.strictEqual(renameKind.flow, 'data');
+  assert.strictEqual(renameKind.optional, true, 'discord dep marked optional');
+  assert.strictEqual(scYt.optional, false, 'youtube dep is hard');
+  // Unknown dep ids must NOT spawn phantom nodes (declaration typo guard).
+  assert.ok(!graph.edges.some(e => e.to === 'does-not-exist'), 'no phantom dep nodes');
   // Every plugin node reports its relationship total (degree) and a
   // labelled relation list summing to the same number.
   for (const p of graph.plugins) {

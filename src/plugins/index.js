@@ -186,6 +186,9 @@ function listPlugins() {
     hasProcessMessage: typeof p.processMessage === 'function',
     hasInteraction:   typeof p.handleInteraction === 'function',
     hasInit:          typeof p.init === 'function',
+    // Declared runtime deps (connection-mapping follow-up): array of
+    // { id, label?, optional? } the plugin map renders as 'data' edges.
+    contextDeps: Array.isArray(p.contextDeps) ? p.contextDeps : [],
   })).sort((a, b) => a.id.localeCompare(b.id));
 }
 

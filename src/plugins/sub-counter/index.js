@@ -112,6 +112,7 @@ function _nextWobble(confirmed, displayed) {
 // ── State ─────────────────────────────────────────────────────────────────────
 
 let _client = null; // discord.js Client, captured from init context
+let _discordContext = null; // context.discord façade — late client pickup (renames only)
 
 // Per-counter state — keyed by channel ID for symmetry
 const _state = {
@@ -420,19 +421,31 @@ function init(context) {
   _twitch  = context.twitch  ?? null;
   _youtube = context.youtube ?? null;
   _client  = context?.discord?.client ?? context?.client ?? null;
+  _discordContext = context?.discord ?? null;
 
   // Issue #31: resume the drift state (and the dashboard toggle choice)
   // saved by the previous run before any poll or wobble touches it.
   _loadDrift();
 
-  function _whenReady(cb) {
+  // RENAME-only client pickup. Data fetches (YT subs / Twitch followers)
+  // go through the youtube/twitch context modules and need NO Discord
+  // client — the old code nested the entire fetch/reconfirm/drift lifecycle
+  // inside _whenReady(), which polls forever for context.discord.client.
+  // With the discord plugin disabled that client never attaches, so the
+  // counts were never fetched at all: the overlay/widget showed nothing
+  // even though every data source was alive. Only channel renames need the
+  // client; they degrade to a one-line warn when it's absent.
+  function _whenClient(cb) {
     if (_client?.isReady?.()) { cb(); return; }
     if (_client) { _client.once('ready', cb); return; }
     // Poll for the discord client to be attached after login. The discord
     // module sets api.client = client inside startDiscordBot after login
-    // completes, so we read it back via the same context reference.
+    // completes, so we read it back via the same context reference. The
+    // poll is deliberately leaky on the no-discord path (it keeps ticking
+    // so a LATER runtime re-enable of the discord plugin still lights
+    // renames up); it costs one cheap property read per 500 ms.
     const poll = setInterval(() => {
-      const client = context?.discord?.client ?? context?.client;
+      const client = _discordContext?.client ?? context?.client;
       if (!client) return;
       _client = client;
       clearInterval(poll);
@@ -487,53 +500,56 @@ function init(context) {
     }, 'sub-counter');
   }
 
-  // Fetch both counts and do initial renames once Discord is ready.
-  _whenReady(() => {
-    // YouTube subs — the initial poll anchors the drift estimate (issue #31).
+  // ── Data lifecycle: runs IMMEDIATELY — no Discord involved. ──
+  // The counts come from the youtube/twitch context modules; the old code
+  // gated all of this behind _whenReady(discord client) which never fired
+  // when the discord plugin was disabled (see comment in _whenClient).
+  // YouTube subs — the initial poll anchors the drift estimate (issue #31).
+  _fetchYtSubCount().then(count => {
+    if (count == null) return;
+    const shown = _applyConfirmedYtCount(count);
+    _state[VOICE_CHANNEL_ID].count = shown;
+    log.info(`[sub-counter] Initial YouTube subscriber count: ${shown.toLocaleString()} (API: ${count.toLocaleString()})`);
+    _notifyDashboard();
+    _whenClient(() =>
+      _applyRename(VOICE_CHANNEL_ID, shown).catch(err =>
+        log.error('[sub-counter] Initial YT rename error:', err.message)));
+  });
+
+  // Twitch followers
+  _fetchTwitchFollowerCount().then(count => {
+    if (count == null) return;
+    _state[FOLLOWER_CHANNEL_ID].count = count;
+    log.info(`[sub-counter] Initial Twitch follower count: ${count.toLocaleString()}`);
+    _notifyDashboard();
+    _whenClient(() =>
+      _applyRename(FOLLOWER_CHANNEL_ID, count).catch(err =>
+        log.error('[sub-counter] Initial Twitch rename error:', err.message)));
+  });
+
+  // Re-poll the YT sub count every 60 s (the API reports a significant
+  // figure, so each poll either confirms a real jump > 10 → snap to the
+  // actual number, or re-anchors a wobble) — and run the wobble loop that
+  // keeps the displayed estimate moving between polls (issue #31).
+  _startDriftLoop();
+  _subReconfirmTimer = setInterval(() => {
     _fetchYtSubCount().then(count => {
       if (count == null) return;
-      const shown = _applyConfirmedYtCount(count);
-      _state[VOICE_CHANNEL_ID].count = shown;
-      log.info(`[sub-counter] Initial YouTube subscriber count: ${shown.toLocaleString()} (API: ${count.toLocaleString()})`);
-      _notifyDashboard();
-      _applyRename(VOICE_CHANNEL_ID, shown).catch(err =>
-        log.error('[sub-counter] Initial YT rename error:', err.message));
-    });
-
-    // Twitch followers
-    _fetchTwitchFollowerCount().then(count => {
-      if (count == null) return;
-      _state[FOLLOWER_CHANNEL_ID].count = count;
-      log.info(`[sub-counter] Initial Twitch follower count: ${count.toLocaleString()}`);
-      _notifyDashboard();
-      _applyRename(FOLLOWER_CHANNEL_ID, count).catch(err =>
-        log.error('[sub-counter] Initial Twitch rename error:', err.message));
-    });
-
-    // Re-poll the YT sub count every 60 s (the API reports a significant
-    // figure, so each poll either confirms a real jump > 10 → snap to the
-    // actual number, or re-anchors a wobble) — and run the wobble loop that
-    // keeps the displayed estimate moving between polls (issue #31).
-    _startDriftLoop();
-    _subReconfirmTimer = setInterval(() => {
-      _fetchYtSubCount().then(count => {
-        if (count == null) return;
-        const s = _state[VOICE_CHANNEL_ID];
-        if (s.count === null) {
-          const shown = _applyConfirmedYtCount(count);
-          s.count = shown;
-          _notifyDashboard();
-          return;
-        }
+      const s = _state[VOICE_CHANNEL_ID];
+      if (s.count === null) {
         const shown = _applyConfirmedYtCount(count);
-        if (shown !== s.count) {
-          s.count = shown;
-          _notifyDashboard();
-          _scheduleRename(VOICE_CHANNEL_ID, shown);
-        }
-      }).catch(err => log.warn('[sub-counter] YT sub reconfirm poll failed:', err.message));
-    }, SUB_RECONFIRM_MS);
-  });
+        s.count = shown;
+        _notifyDashboard();
+        return;
+      }
+      const shown = _applyConfirmedYtCount(count);
+      if (shown !== s.count) {
+        s.count = shown;
+        _notifyDashboard();
+        _scheduleRename(VOICE_CHANNEL_ID, shown);
+      }
+    }).catch(err => log.warn('[sub-counter] YT sub reconfirm poll failed:', err.message));
+  }, SUB_RECONFIRM_MS);
 }
 
 // Re-poll cadence for confirming the real YT sub count. Deliberately slower
@@ -607,6 +623,19 @@ module.exports = {
   id: 'sub-counter',
   init,
   async processMessage(msg) { return { message: msg }; },
+
+  // Plugin Map dependency declaration (connection-mapping follow-up):
+  // which runtime context modules this plugin actually consumes. The map
+  // turns these into 'data' edges so the dashboard shows the real data
+  // wiring — e.g. that sub-counter pulls counts from twitch + youtube, and
+  // only its channel RENAMES need discord (see _whenClient: data fetches
+  // no longer wait on the discord client at all).
+  contextDeps: [
+    { id: 'queue',    label: 'sub / follow events' },
+    { id: 'twitch',   label: 'follower count (Helix)' },
+    { id: 'youtube',  label: 'subscriber count (Data API)' },
+    { id: 'discord',  label: 'channel renames only', optional: true },
+  ],
 
   // Dashboard + Discord slash command (issue #31 dashboard-controlled toggle)
   commands: [commandSubDrift],

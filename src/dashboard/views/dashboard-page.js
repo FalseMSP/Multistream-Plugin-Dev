@@ -810,11 +810,17 @@ function buildDashboardPage() {
   .pmfs-flow-points    { stroke: #aed581; }
   .pmfs-flow-commands  { stroke: #ce93d8; }
   .pmfs-flow-mirror    { stroke: #f06292; }
+  .pmfs-flow-data      { stroke: #80cbc4; }
   .pmfs-flow-pipeline.pmfs-particle { fill: #4fc3f7; }
   .pmfs-flow-queue.pmfs-particle     { fill: #ffb74d; }
   .pmfs-flow-points.pmfs-particle    { fill: #aed581; }
   .pmfs-flow-commands.pmfs-particle  { fill: #ce93d8; }
   .pmfs-flow-mirror.pmfs-particle    { fill: #f06292; }
+  .pmfs-flow-data.pmfs-particle      { fill: #80cbc4; }
+  /* Dashed = optional dependency: the source plugin keeps working (maybe
+     degraded) when the target is absent/disabled — e.g. sub-counter needs
+     discord only for channel renames, its data fetches run without it. */
+  .pmfs-edge-optional { stroke-dasharray: 5 4; }
   .pmfs-legend { position: absolute; left: 14px; bottom: 10px; display: flex; gap: 14px; font-size: 10px; color: var(--muted); pointer-events: none; flex-wrap: wrap; }
   .pmfs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
   .pmfs-sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
@@ -1139,6 +1145,7 @@ function buildDashboardPage() {
           <span><i class="pmfs-sw pmfs-flow-points"></i> points bridge</span>
           <span><i class="pmfs-sw pmfs-flow-commands"></i> slash commands</span>
           <span><i class="pmfs-sw pmfs-flow-mirror"></i> discord mirror</span>
+          <span><i class="pmfs-sw pmfs-flow-data"></i> declared data deps</span>
           <span>node size = relationships · width = ways · dots = data flow</span>
         </div>
         <div class="pmfs-tooltip" id="pmfs-tooltip"></div>
@@ -2316,6 +2323,11 @@ ${collisionBrowserJs()}
   // plugin for details." and there was no Enable button anywhere. The core
   // anchors are the non-plugin hubs chat / pipeline / queue.
   const PM_CORE_IDS  = new Set(['chat', 'pipeline', 'queue']);
+  // Runtime context hubs (connection-mapping follow-up): real modules in the
+  // init context that plugins declare deps on via contextDeps. They render
+  // like core anchors (hollow, dark) because they're not toggleable plugins
+  // — but they are real data sources, so deps point AT them.
+  const PM_HUB_IDS   = new Set(['twitch', 'youtube', 'streamInfo']);
 
   let pmGraph = null;        // latest SSE graph payload
   let pmSim   = null;        // d3 force simulation
@@ -2378,9 +2390,12 @@ ${collisionBrowserJs()}
     const links = [];
     for (const e of pmGraph.edges) {
       for (const end of [e.from, e.to]) {
-        if (!nodes.has(end)) nodes.set(end, { id: end, label: end, degree: e.count, enabled: true, core: PM_CORE_IDS.has(end) });
+        if (!nodes.has(end)) nodes.set(end, { id: end, label: end, degree: e.count, enabled: true, core: PM_CORE_IDS.has(end) || PM_HUB_IDS.has(end) });
       }
-      links.push({ source: e.from, target: e.to, count: e.count, flow: e.flow || 'pipeline', kinds: e.kinds });
+      // "optional" (bundled): every relation in this edge is a dep the
+      // source plugin degrades gracefully without — drawn dashed so the
+      // map distinguishes hard wiring from best-effort usage.
+      links.push({ source: e.from, target: e.to, count: e.count, flow: e.flow || 'pipeline', kinds: e.kinds, optional: e.optional === true });
       // Degrees for synthetic nodes accumulate across their edges.
       if (!PM_CORE_IDS.has(e.from) && !pmGraph.plugins.some(p => p.id === e.from)) {
         const n = nodes.get(e.from); n.degree = (n.degree || 0);
@@ -2452,7 +2467,7 @@ ${collisionBrowserJs()}
       if (!s || !t) continue;
       const flow = l.flow || 'pipeline';
       const line = document.createElementNS(svgNs, 'line');
-      line.setAttribute('class', 'pmfs-edge pmfs-flow-' + flow);
+      line.setAttribute('class', 'pmfs-edge pmfs-flow-' + flow + (l.optional ? ' pmfs-edge-optional' : ''));
       line.setAttribute('stroke-width', Math.min(1 + (l.count || 1) * 0.9, 7));
       pmViz.appendChild(line);
 
@@ -2477,10 +2492,11 @@ ${collisionBrowserJs()}
 
       line.addEventListener('mousemove', (ev) => {
         pmShowTooltip(ev, '<b>' + esc(s.id) + ' → ' + esc(t.id) + '</b><br>' +
-          l.kinds.map(k => esc(k.count + '× ' + k.label)).join('<br>'));
+          l.kinds.map(k => esc(k.count + '× ' + k.label)).join('<br>') +
+          (l.optional ? '<br><i>optional — degrades without it</i>' : ''));
       });
       line.addEventListener('mouseleave', pmHideTooltip);
-      pmEdgeEls.push({ line, labelEl, particleEls, s, t, count: l.count || 1, flow });
+      pmEdgeEls.push({ line, labelEl, particleEls, s, t, count: l.count || 1, flow, optional: l.optional === true });
     }
 
     // Nodes: circle sized by degree + label + hover/click.

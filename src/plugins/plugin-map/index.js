@@ -120,6 +120,27 @@ function _buildGraph() {
     raw.push({ from: 'pipeline', to: 'discord', label: 'chat mirror', flow: 'mirror' });
   }
 
+  // 6) Declared runtime dependencies (connection-mapping follow-up): each
+  //    plugin lists the context modules it consumes via `contextDeps` — the
+  //    wiring the five registries above can't see (sub-counter fetching
+  //    counts from twitch/youtube was invisible, so disabling discord
+  //    "mysteriously" killed its data). `optional: true` marks deps the
+  //    plugin degrades gracefully without (sub-counter only needs discord
+  //    for channel RENAMES); the dashboard renders those dashed.
+  for (const p of list) {
+    for (const dep of p.contextDeps ?? []) {
+      // Draw data edges only to real plugin nodes or the known core hubs —
+      // an unknown id is a declaration typo, not a node to invent.
+      if (!nodes.has(dep.id) && !['twitch', 'youtube', 'streamInfo'].includes(dep.id)) continue;
+      raw.push({
+        from: p.id, to: dep.id,
+        label: dep.label ?? 'data',
+        flow: 'data',
+        optional: dep.optional === true,
+      });
+    }
+  }
+
   // Bundle per unordered pair (directed pairs kept distinct: chat→x ≠ x→chat).
   const edges = _bundle(raw);
 
@@ -172,12 +193,15 @@ function _bundle(raw) {
   const map = new Map();
   for (const r of raw) {
     const k = `${r.from}\u0000${r.to}`;
-    if (!map.has(k)) map.set(k, { from: r.from, to: r.to, count: 0, kinds: [] });
+    if (!map.has(k)) map.set(k, { from: r.from, to: r.to, count: 0, kinds: [], optional: true });
     const b = map.get(k);
     b.count++;
+    // An edge is a HARD dependency unless every relation in it is optional
+    // (a data dep marked optional:false → dashed=false below).
+    if (r.optional !== true) b.optional = false;
     const kind = b.kinds.find(kn => kn.label === r.label);
     if (kind) kind.count++;
-    else b.kinds.push({ label: r.label, count: 1, flow: r.flow ?? 'pipeline' });
+    else b.kinds.push({ label: r.label, count: 1, flow: r.flow ?? 'pipeline', optional: r.optional === true });
   }
   for (const b of map.values()) {
     b.flow = b.kinds.reduce((best, k) => (k.count > best.count ? k : best), b.kinds[0]).flow;
