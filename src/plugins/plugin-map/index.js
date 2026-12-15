@@ -137,6 +137,9 @@ function _buildGraph() {
     ...p,
     degree:     degree.get(p.id) ?? 0,
     relations:  rels.get(p.id) ?? [],
+    // Follow-up: how many tunable config knobs this plugin registered —
+    // the dashboard colors nodes red (has knobs) vs orange (none).
+    knobCount:  (pluginCfg.list()[p.id] ?? []).length,
   }));
 
   // Per-plugin slash commands for the details panel (name + description).

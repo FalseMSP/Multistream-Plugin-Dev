@@ -755,6 +755,7 @@ function buildDashboardPage() {
   .pmfs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
   .pmfs-sw { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
   .pmfs-dot-plugin { background: var(--accent); }
+  .pmfs-dot-plugin-noknobs { background: #fb8c00; }   /* follow-up: orange = no tunable config */
   .pmfs-dot-core { background: var(--muted); }
   .pmfs-dot-off { background: transparent; border: 1px solid var(--muted); }
   .pmfs-tooltip { position: absolute; pointer-events: none; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: var(--text); max-width: 280px; display: none; z-index: 5; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
@@ -1063,6 +1064,12 @@ function buildDashboardPage() {
       <div class="pmfs-canvas-wrap" id="pmfs-canvas-wrap">
         <svg class="pmfs-svg" id="pmfs-svg"></svg>
         <div class="pmfs-legend" id="pmfs-legend">
+          <span><i class="pmfs-dot pmfs-dot-plugin"></i> plugin w/ tunable config</span>
+          <span><i class="pmfs-dot pmfs-dot-plugin-noknobs"></i> plugin w/o config knobs</span>
+          <span><i class="pmfs-dot pmfs-dot-core"></i> core</span>
+          <span><i class="pmfs-dot pmfs-dot-off"></i> disabled</span>
+        </div>
+        <div class="pmfs-legend pmfs-legend-flows" style="left:14px;bottom:28px">
           <span><i class="pmfs-sw pmfs-flow-pipeline"></i> chat pipeline</span>
           <span><i class="pmfs-sw pmfs-flow-queue"></i> redeems / donations</span>
           <span><i class="pmfs-sw pmfs-flow-points"></i> points bridge</span>
@@ -2283,6 +2290,9 @@ ${collisionBrowserJs()}
       nodes.set(p.id, {
         id: p.id, label: p.id, plugin: p,
         degree: p.degree || 0, enabled: p.enabled, core: false,
+        // Follow-up: red when the plugin exposes tunable config knobs,
+        // orange when it doesn't (fill applied in pmBuildDom).
+        hasKnobs: (p.knobCount ?? ((pmGraph.knobs?.[p.id]) ?? []).length) > 0,
       });
     }
     const links = [];
@@ -2394,13 +2404,23 @@ ${collisionBrowserJs()}
     }
 
     // Nodes: circle sized by degree + label + hover/click.
+    // Follow-up coloring: plugins with tunable config knobs fill RED,
+    // plugins without fill ORANGE (core nodes stay hollow dark; disabled
+    // plugins stay transparent). The class carries the state for CSS/tests
+    // too — keep it in sync with the fill attribute.
     for (const n of nodes) {
       n.r = n.core ? 10 + 6 * (n.degree / maxDeg) : 7 + 13 * (n.degree / maxDeg);
       const g = document.createElementNS(svgNs, 'g');
-      g.setAttribute('class', 'pmfs-node');
+      g.setAttribute('class', 'pmfs-node' +
+        (!n.core && n.hasKnobs ? ' has-knobs' : '') +
+        (!n.core && !n.hasKnobs ? ' no-knobs' : '') +
+        (n.core ? ' core' : ''));
       const c = document.createElementNS(svgNs, 'circle');
       c.setAttribute('r', n.r || 8);
-      c.setAttribute('fill', n.core ? 'var(--bg)' : (n.enabled === false ? 'transparent' : 'var(--accent)'));
+      c.setAttribute('fill',
+        n.core ? 'var(--bg)'
+        : (n.enabled === false ? 'transparent'
+          : (n.hasKnobs ? 'var(--accent)' : '#fb8c00')));
       c.setAttribute('stroke', n.enabled === false ? 'var(--muted)' : 'var(--border)');
       c.setAttribute('stroke-width', '1.5');
       g.appendChild(c);

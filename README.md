@@ -156,6 +156,10 @@ many things* relate and *which way the data flows*:
 - node size scales with a plugin's relationship count; parallel
   relationships bundle into one edge whose width and ×N label count the
   ways, and hovering lists the breakdown;
+- **node fill color tells you which plugins are tunable**: plugins that
+  registered config knobs are **red**, plugins without any tunable config
+  are **orange** (core nodes stay hollow, disabled ones stay outlined) —
+  the legend documents all four;
 - edges are **colored by data-flow category** — chat pipeline (blue),
   redeem/donation events (orange), the points bridge (green), slash-command
   ownership (purple), the Discord mirror (pink) — with a legend, and small
@@ -272,6 +276,9 @@ and travel downward) instead of the horizontal marquee. The Twitch/YouTube
 emoji indicators are gone — the platform shows through the tier-1 name
 colour itself (purple / red), while t2 keeps red and t3 keeps the rainbow,
 now rebuilt from **fully saturated HSL stops** with a white glow so it
-reads vivid on stream instead of the old muted pastel gradient.
+reads vivid on stream instead of the old muted pastel gradient. Follow-up:
+no `·` separators between names — the members stack as one **compact block**
+(tight gap, smaller font, tight leading), so a long sub list stays a single
+tidy column on the overlay.
 
 

@@ -43,8 +43,8 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2.2vh;
-    padding: 2.2vh 0;
+    gap: 0.45vh;              /* compact list (follow-up): names stack tight */
+    padding: 1vh 0;
     will-change: transform;
     animation: wheel-scroll linear infinite;
     animation-duration: var(--wheel-duration, 40s);
@@ -63,7 +63,8 @@
 
   .member {
     display: block;
-    font-size: 3.4vh;
+    font-size: 2.8vh;         /* compact list (follow-up): was 3.4vh */
+    line-height: 1.1;         /* tight leading — the list reads as one block */
     font-weight: 600;
     letter-spacing: 0.02em;
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
@@ -145,7 +146,10 @@
     }[c]));
   }
 
-  /** Build one copy of the member strip (issue #46: no platform dots). */
+  /** Build one copy of the member strip.
+   *  Follow-up: NO separator between names (the "·" dots are gone) — the
+   *  list reads as one compact block, tier/platform colours alone separate
+   *  the members visually. */
   function renderMembers(members) {
     return members.map((m, i) => {
       // Platform shows through the tier-1 NAME COLOUR only — the emoji
@@ -157,7 +161,7 @@
       // Per-name animation phase so the rainbow doesn't read as one flat band.
       const delay = (i * 0.7).toFixed(2);
       return `<span class="member t${m.tier}${plat}" style="animation-delay:${delay}s">${esc(m.username)}</span>`;
-    }).join('<span class="member t1">·</span>');
+    }).join('');
   }
 
   function render(payload) {
@@ -172,12 +176,15 @@
       return;
     }
 
-    // Duplicate the strip so the -50%→0 keyframe wraps seamlessly.
+    // Duplicate the strip so the -50%→0 keyframe wraps seamlessly. No
+    // separator between the copies either — the second copy's first name
+    // follows the first copy's last name with the same tight gap.
     const one = renderMembers(payload.members);
-    // Duration scales with list length: ~3.5s per member, clamped 12–240s.
-    const dur = Math.min(240, Math.max(12, payload.members.length * 3.5));
+    // Duration scales with list length: ~1.6s per member (compact rows pass
+    // quicker), clamped 12–240s.
+    const dur = Math.min(240, Math.max(12, payload.members.length * 1.6));
     wheel.innerHTML =
-      `<div class="strip" style="--wheel-duration:${dur}s">${one}<span class="member t1">·</span>${one}</div>`;
+      `<div class="strip" style="--wheel-duration:${dur}s">${one}${one}</div>`;
   }
 
   // ── SSE: live section updates (same protocol as every overlay page) ──────
