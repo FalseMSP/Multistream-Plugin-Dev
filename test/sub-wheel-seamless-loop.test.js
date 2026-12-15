@@ -74,18 +74,59 @@ test('each copy owns the rhythm: intra-gap plus an identical trailing pad', () =
 });
 
 test('the two copies are the strip\'s only children (no stray text nodes)', () => {
-  // The innerHTML template must inject the copies back-to-back inside one
+  // The innerHTML templates must inject the copies back-to-back inside one
   // assignment — any interpolation whitespace between them would add a
   // text node to the flex column and break strip == copy × 2.
-  assert.ok(HTML.includes('`<div class="copy">${one}</div><div class="copy">${one}</div>`'),
-    'both copies injected in one back-to-back innerHTML run');
+  assert.ok(HTML.includes('`<div class="copy" data-k="1">${one}</div><div class="copy" data-k="1">${one}</div>`'),
+    'measurement pass copies injected in one back-to-back innerHTML run');
+  assert.ok(HTML.includes('${padded}${padded}'),
+    'final padded copies injected in one back-to-back innerHTML run');
 });
 
-test('keyframes unchanged: -50% → 0 top-down wrap', () => {
-  assert.ok(/@keyframes\s+wheel-scroll\s*{\s*from\s*{\s*transform:\s*translateY\(-50%\)/.test(HTML),
-    'starts at -50% (one copy above view)');
+test('keyframes pinned to the measured copy height (follow-up 3)', () => {
+  // -50% of the strip drifts when vh/gap sub-pixel rounding makes the strip
+  // height ≠ 2 × copy (the residual pop-out). The keyframe must translate
+  // by the MEASURED copy height in px via --copy-h, falling back to -50%
+  // only for the pre-measurement frame.
+  assert.ok(
+    /@keyframes\s+wheel-scroll\s*{\s*from\s*{\s*transform:\s*translateY\(calc\(-1\s\*\s*var\(--copy-h,\s*50%\)\)\)/.test(HTML),
+    'starts at exactly one measured copy (calc + --copy-h, -50% fallback)');
   assert.ok(/to\s*{\s*transform:\s*translateY\(0\)/.test(HTML),
-    'ends at 0 — and 0 ≡ -50% visually when the seam is exact');
+    'ends at 0 — and 0 ≡ -copy-h visually when the seam is exact');
+  assert.ok(HTML.includes("stripEl.style.setProperty('--copy-h', measuredCopyH + 'px')"),
+    'render() measures the copy and pins --copy-h before the loop starts');
+});
+
+console.log('── follow-up 2: the copy must fill the viewport (no pop-out) ──');
+
+test('viewport fill: k repetitions per copy, k = ceil(vh / copyH)', () => {
+  // The measurement pass renders k=1, measures the real copy height, then
+  // pads. Without this, a SHORT list leaves the copy shorter than the
+  // viewport and the list's tail "pops out of existence" at the wrap.
+  assert.ok(HTML.includes('Math.max(1, Math.ceil((vh + 1) / copyH))'),
+    'k = ceil((viewport + 1) / copyHeight), min 1');
+  assert.ok(HTML.includes('const vh = wheel.clientHeight'),
+    'viewport measured from the wheel element itself');
+  assert.ok(HTML.includes('for (let r = 0; r < k; r++) rows += one;'),
+    'repetitions rendered INSIDE each copy (seam math untouched)');
+});
+
+test('duration scales with the padded row count, clamped 12–240 s', () => {
+  assert.ok(HTML.includes('const rowsTotal = payload.members.length * k;'),
+    'duration driven by members × k');
+  assert.ok(HTML.includes('Math.min(240, Math.max(12, rowsTotal * 1.6))'),
+    'same per-row pace, same clamps as before');
+});
+
+test('geometry re-check: resize and font-load re-pad without a data push', () => {
+  assert.ok(HTML.includes("window.addEventListener('resize', scheduleGeometryCheck)"),
+    'resize listener attached');
+  assert.ok(HTML.includes('document.fonts?.ready?.then?.(scheduleGeometryCheck)'),
+    'webfont swap covered (row heights change after first paint)');
+  assert.ok(HTML.includes("copy.getAttribute('data-k')"),
+    'the built k is recoverable from the copy itself');
+  assert.ok(HTML.includes('render({ members: lastMembers })'),
+    'geometry rebuild reuses the cached member list');
 });
 
 console.log('── periodic restart: 30 s no-op pushes must not rebuild ──');
@@ -98,8 +139,11 @@ test('render signature EXCLUDES updatedAt (the safety net is a true no-op)', () 
 });
 
 test('empty state also records the signature (list can empty→refill without ghosts)', () => {
-  const m = /if\s*\(!payload\.members\.length\)\s*{[\s\S]*?lastPayload\s*=\s*sig;/.exec(HTML);
-  assert.ok(m, 'empty branch stores lastPayload');
+  const m = /if\s*\(!payload\.members\.length\)\s*{[\s\S]*?wheel\.innerHTML[\s\S]*?return;/.exec(HTML);
+  assert.ok(m, 'empty branch renders the empty state and returns');
+  // the signature is stored BEFORE the branch, so empty→refill works
+  assert.ok(HTML.indexOf('lastPayload = sig;') < HTML.indexOf('if (!payload.members.length)'),
+    'signature recorded before the empty branch');
 });
 
 console.log('── genuine membership changes keep the scroll position ──');
@@ -114,12 +158,14 @@ test('position carry: reads the old strip\'s live translateY from its matrix', (
 });
 
 test('position carry: solves the periodic position, applied as negative delay', () => {
-  assert.ok(HTML.includes('const p = ((1 + (2 * yOld) / H) % 1 + 1) % 1;'),
-    'position reduced mod one copy height (translateY is periodic)');
-  assert.ok(HTML.includes("strip.style.animationDelay = (-(p * dur)).toFixed(4) + 's';"),
+  // Follow-up 3: the phase is computed against the MEASURED copy height
+  // (px), not the strip-height ratio — same periodicity, no sub-pixel drift.
+  assert.ok(HTML.includes('const p = ((yOld / copyH) % 1 + 1) % 1;'),
+    'position reduced mod one MEASURED copy height (translateY is periodic)');
+  assert.ok(HTML.includes("stripEl.style.animationDelay = (-(p * dur)).toFixed(4) + 's';"),
     'carried position re-applied as a negative animation-delay');
-  assert.ok(HTML.includes('const H = strip.getBoundingClientRect().height'),
-    'position solved against the NEW strip height');
+  assert.ok(HTML.includes('const measuredCopyH = stripEl.querySelector(\'.copy\').getBoundingClientRect().height'),
+    'copy height measured from the freshly built strip');
 });
 
 console.log('── plugin side: the push cadence is unchanged (no new moving parts) ──');

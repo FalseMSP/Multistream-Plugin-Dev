@@ -37,6 +37,28 @@ function _randomFrom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
+/**
+ * Issue #54 — the reminder messages are EDITABLE now (reminder-editor
+ * plugin's dashboard widget): COMMON + YOUTUBE_ONLY above became the
+ * first-boot defaults seeded into that plugin's state file, and the picker
+ * reads the live list from there. Falls back to the constants above when
+ * the editor plugin is absent (disabled / not loaded), so the bot never
+ * goes silent because its messages were made editable.
+ * @returns {{ twitchPool: string[], youtubePool: string[] }}
+ */
+function _pools() {
+  let common = COMMON_MESSAGES;
+  let ytOnly = YOUTUBE_ONLY_MESSAGES;
+  try {
+    const editor = require('../reminder-editor');
+    const commonList = editor.getMessages('common');
+    const ytList     = editor.getMessages('youtube').filter(m => m.platform === 'youtube');
+    if (commonList.length) common = commonList.map(m => m.text);
+    if (ytList.length)     ytOnly = ytList.map(m => m.text);
+  } catch { /* reminder-editor unavailable — constants above */ }
+  return { twitchPool: common, youtubePool: [...common, ...ytOnly] };
+}
+
 let _youtube    = null;
 let _chatReply  = { twitch: null, youtube: null };
 let _intervalId = null;
@@ -59,11 +81,12 @@ function _startReminder() {
 
   _intervalId = setInterval(async () => {
     const now = Date.now();
+    const pools = _pools();   // issue #54: live from the reminder-editor widget
 
     // ── Twitch ───────────────────────────────────────────────────────────────
     const twitchSend = _chatReply.twitch;
     if (twitchSend && _twitchLastSeen && now - _twitchLastSeen < ACTIVITY_WINDOW_MS) {
-      const twitchMessage = _randomFrom(COMMON_MESSAGES);
+      const twitchMessage = _randomFrom(pools.twitchPool);
       twitchSend(twitchMessage)
         .catch(e => log.error('[discord-reminder] Twitch send error:', e.message));
       log.info('[discord-reminder] Sent reminder to Twitch chat.');
@@ -72,7 +95,7 @@ function _startReminder() {
     // ── YouTube (per active video ID) ─────────────────────────────────────
     const yt = _getYoutube();
     if (yt?.sayTo) {
-      const youtubeMessage = _randomFrom([...COMMON_MESSAGES, ...YOUTUBE_ONLY_MESSAGES]);
+      const youtubeMessage = _randomFrom(pools.youtubePool);
       for (const [videoId, lastSeen] of _ytLastSeen.entries()) {
         if (now - lastSeen < ACTIVITY_WINDOW_MS) {
           yt.sayTo(videoId, youtubeMessage)

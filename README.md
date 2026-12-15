@@ -309,4 +309,154 @@ from the computed transform matrix and starts the new strip at the same
 visual position (the loop is periodic with one copy height), so names on
 screen stay put when someone subs mid-scroll.
 
+**Follow-up 2 — the list's tail no longer "pops out of existence" at the
+wrap.** The seam fix made the wrap position-continuous, but seamless
+wrapping also requires each copy to be at least as tall as the overlay
+viewport. A short list (few members) produced a copy shorter than the
+viewport, leaving a blank band below the strip — at the wrap the tail of
+the list slid into that band and the end visibly vanished. Each `.copy`
+now carries `k = ceil(viewport / copyHeight)` repetitions of the list
+(k ≥ 1), so a copy always fills the frame and every phase of the loop
+shows names everywhere in the overlay. Repetition lives inside each copy,
+so the `translateY(-50%)` seam math is untouched; the scroll duration
+scales with the padded row count (same ~1.6 s per row), and a resize of
+the OBS browser source (or a late webfont swap) re-measures and re-pads
+debounced, without waiting for the next data push.
 
+**Follow-up — `/sendchat` speaks `$fields` natively in Discord.** The
+`$`-autocomplete popup is a dashboard feature, but `/sendchat`'s message is
+a Discord *option*, so it needed Discord's own autocomplete: the message
+option is now `setAutocomplete(true)` and typing `$game` mid-message pops
+the registered fields as native suggestions (prefix preserved, capped at
+Discord's 25). The interaction router previously dropped every
+`isAutocomplete()` interaction before plugins could answer — it now
+routes them to the owning plugin's `handleAutocomplete()`, answering an
+empty list when nobody claims one so Discord's UI never hangs. And the
+sent text now runs through `applyFields()` on the way out: `/sendchat
+message:now playing $game` delivers *"now playing \<live game name\>"* to
+Twitch/YouTube chat, with the raw template echoed back to the moderator
+alongside the expanded text that went out.
+
+
+
+---
+
+## Issues #47–#55
+
+### Command handling moved into core (issue #47)
+
+Command **ownership** left the Discord plugin: `src/commands.js` is a new
+core module that owns the merged command list (`buildCommandList()` — core
+/ban /vip /unvip plus every loaded plugin's declared commands) and the one
+interaction dispatcher (`dispatchInteraction()`) that routes chat-input and
+autocomplete interactions to the owning plugin, falling back to the core
+mod commands. The `src/plugins/discord` plugin is now purely the Discord
+**transport**: its bot client forwards `interactionCreate` to the core
+dispatcher, and REST registration ships the core-built list. The
+`src/discord.js` façade keeps its public shape but forwards every command
+concern to the core module. Disabling the Discord plugin now only drops the
+Discord transport: chat `!`-commands, the dashboard command panel,
+moderation modals and XP admin all keep working through the core
+dispatcher, exactly as the issue asked ("disabling discord wouldn't cause
+any issues" while "discord / commands still work").
+
+### Twitch-native default colors (issue #48)
+
+Twitch viewers now **default to the color they set on Twitch**: the first
+time a Twitch message carries a native IRC color tag, it is persisted as
+that viewer's sticky default (source `'native'`) and refreshed if Twitch's
+value changes — previously a random default assigned earlier (from a
+YouTube sighting, or from before Twitch sent a color) masked the viewer's
+real color forever. `!color` still overrides everything (the documented
+override), and viewers who already set a custom color — including the
+tier-3 **rainbow** sentinel — keep their colors untouched.
+
+### Better click info (issue #49)
+
+The moderation modal gains a **"ℹ View info"** button that expands a full
+viewer dossier inside the modal, served by the new `click-info` plugin:
+prior names, XP + level, watch streak, chat color + badges (level color,
+supporter tier), first seen / last seen (with a "before this stream" marker
+when they were last active before the current session started), punishment
+history (#50) and — when the Discord bot client is up — the viewer's
+recent message history from the mirrored chat channel. Every section
+degrades independently, so the dossier always renders even when a store is
+empty or its plugin is disabled.
+
+### Punishment tracker (issue #50)
+
+The new `punishment-tracker` plugin records every punishment that flows
+through the banned-users registry (dashboard buttons, Discord /ban, Twitch
+UI mods, the YouTube ban watcher): **how many times** a person was
+punished, the **reasons** (when the platform reports one), and the total
+time they **actually** spent banned. The actual-time semantics are the
+point of the issue: a timeout that gets lifted after 30 seconds credits 30
+seconds — not the sentenced 10 hours — and a permanent ban's clock runs
+until an unban (or the registry's chat self-heal, when a Twitch-UI unban
+lets them chat again) closes the record. Expired timeouts close lazily on
+the next summary. Data persists to `punishments.json` and feeds the
+click-info dossier's Punishments section.
+
+### Prior names on Twitch + first seen (issues #51 + #52)
+
+The new `viewer-registry` plugin extends the prior-name tracking
+yt-identity already did for YouTube to **Twitch**: every chat message
+carries the stable platform id (Twitch IRC `user-id` since this patch,
+YouTube `channelId` as before), the registry keys on it, and remembers
+every display name a person was ever seen under — a rename appends to the
+list instead of forking a new identity, and fires a rename-migration
+signal so keyed stores (XP, streaks, points, tiers) can re-key their rows
+(Twitch renames fire it; YouTube renames stay yt-identity's job to avoid
+double migration). Issue #52's **first seen** is the same registry: each
+row stamps `firstSeen` on the viewer's first-ever message (never
+overwritten) and refreshes `lastSeen` on every message — both surface in
+the click-info dossier.
+
+### Editable onscreen text (issue #53)
+
+Onscreen-text entries can now be **edited in place**: every row in the
+dashboard widget has a ✎ button that swaps it for an inline editor
+(text / group / condition), Enter or ✓ saves, Escape or ✕ cancels, and the
+entry keeps its list position and rotation slot. The new
+`onscreen-text-edit` action performs the same validation as add (blank
+text rejected), repairs group contiguity after a group edit, and
+persists through restarts like every other mutation.
+
+### Reminder messages widget (issue #54)
+
+The reminder bot's hard-coded message lists became a **dashboard widget**
+with the exact same structure as the onscreen-text widget: rows with ✎
+inline edit, 🚫 bench (temporarily skipped, kept for later), ✕ remove,
+↑↓ reorder, an Add form (Both / YouTube-only), and a live `$field`-expanded
+preview of what the bot will send. The new `reminder-editor` plugin owns
+the persisted state (`messages.json`, seeded on first boot from the
+previous constants) and exposes `getMessages()`/`pickRandom()`, which the
+`discord-reminder` bot now reads on every reminder tick — edits apply from
+the next tick with no restart. The bot falls back to its built-in
+constants when the editor plugin is disabled, so it never goes silent.
+
+### Conditional onscreen text (issue #55)
+
+Onscreen-text entries can carry a **visibility condition** evaluated
+against live stream state: `game = "VALORANT"` (only while playing that
+game) or, per the issue's example, `game != "VALORANT"` (disabled while
+playing it), plus `live = true|false`. Clauses are case-insensitive,
+accept quoted or bare values, and AND together. Entries whose condition
+currently fails leave the rotation entirely — the same slot treatment as
+hidden — and the widget shows the raw rule with a live verdict ("off right
+now" in amber when it fails). Conditions re-evaluate on every stream event
+(live / offline / game-change), so a message gated on the category
+disappears the moment the game actually changes; malformed clauses never
+hide a message.
+
+### Sub wheel — pixel-pinned seam (follow-up 3)
+
+The residual pop-out had one more source: `translateY(-50%)` is a
+percentage of the **strip's** height, and browsers round vh units + flex
+gaps sub-pixel — so the strip's real height was 2 copies ± a fraction,
+every lap drifted by that error, and the tail visibly jumped at the seam.
+The keyframe now translates by the **measured copy height in pixels**
+(`calc(-1 * var(--copy-h, 50%))`, pinned by `render()` right after the
+strip is built), and the membership-change position-carry reduces the old
+translateY modulo the same measured value. The `-50%` remains only as the
+pre-measurement fallback, so the first frame is still correct.

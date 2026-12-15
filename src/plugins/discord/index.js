@@ -1,13 +1,23 @@
 'use strict';
 
 /**
- * Plugin: discord (issue #36)
+ * Plugin: discord (issues #36 + #47)
  * ─────────────────────────────────────────────────────────────────────────────
- * ALL Discord handling lives here — the bot client, webhook senders, embed
- * builders, rate limiter, slash-command registration and the interaction
- * router — exactly like every other plugin under src/plugins/. The core
- * (src/discord.js) is a dependency-free façade; this plugin attaches its
- * api to that façade during init() (plugins receive it as context.discord).
+ * The Discord TRANSPORT lives here — the bot client, webhook senders, embed
+ * builders, rate limiter and the REST call that registers slash commands
+ * with the guild — exactly like every other plugin under src/plugins/. The
+ * core (src/discord.js) is a dependency-free façade; this plugin attaches
+ * its api to that façade during init() (plugins receive it as
+ * context.discord).
+ *
+ * Issue #47 ("move command handling outside of the discord plugin"):
+ * command HANDLING is core now (src/commands.js). This plugin no longer
+ * builds the merged command list nor routes interactions itself — its
+ * interactionCreate handler forwards every chat-input/autocomplete
+ * interaction to commands.dispatchInteraction(), and registration consumes
+ * commands.buildCommandList(). Disabling this plugin therefore only drops
+ * the Discord transport: chat !commands, the dashboard command panel and
+ * moderation keep working through the core dispatcher.
  *
  * discord.js itself is an OPTIONAL dependency: plugins declare slash
  * commands with `require('discord.js')` builders at module load, so
@@ -16,7 +26,7 @@
  * bot (including this plugin's no-op path) boots without discord.js.
  * Install it and this plugin comes fully alive: embeds to the webhook
  * channels, /ban /vip /unvip + plugin slash commands registered with the
- * guild, interactions routed back through the shared dispatcher.
+ * guild, interactions routed back through the core dispatcher.
  *
  * If discord.js is absent, init() logs ONE line and returns — chat
  * mirroring, overlays, dashboard, and dashboard-dispatched moderation all
@@ -240,10 +250,10 @@ function makeApi(discordJs) {
         return;
       }
 
-      // Merge core commands with any plugin commands (plugin builders are
-      // plain objects/SlashCommandBuilders — works with the shim too).
-      const { getPluginCommands } = require('../index');
-      const allCommands = [..._coreCommands(discordJs), ...getPluginCommands()];
+      // Issue #47: the merged list (core /ban /vip /unvip + plugin
+      // commands) is core-owned — commands.buildCommandList() — so this
+      // transport only ships it. Builder JSON works with the shim too.
+      const allCommands = require('../../commands').buildCommandList();
 
       const rest = new REST({ version: '10' }).setToken(BOT_TOKEN);
       await rest.put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), { body: allCommands });
@@ -256,42 +266,6 @@ function makeApi(discordJs) {
   };
 
   return api;
-}
-
-/** Core /ban /vip /unvip builders — real discord.js when present. */
-function _coreCommands(discordJs) {
-  const { SlashCommandBuilder, PermissionFlagsBits } = discordJs;
-  const platformOption = o =>
-    o.setName('platform').setDescription('Platform').addChoices(
-      { name: 'Both',    value: 'both'    },
-      { name: 'Twitch',  value: 'twitch'  },
-      { name: 'YouTube', value: 'youtube' },
-    );
-  const userOption = (o, desc) => o.setName('user').setDescription(desc).setRequired(true);
-
-  const ban = new SlashCommandBuilder()
-    .setName('ban')
-    .setDescription('Ban a user from Twitch and/or YouTube')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
-    .addStringOption(o => userOption(o, 'Username to ban'))
-    .addStringOption(o => o.setName('reason').setDescription('Ban reason'))
-    .addStringOption(platformOption);
-
-  const vip = new SlashCommandBuilder()
-    .setName('vip')
-    .setDescription('Grant VIP to a user on Twitch and/or YouTube')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
-    .addStringOption(o => userOption(o, 'Username'))
-    .addStringOption(platformOption);
-
-  const unvip = new SlashCommandBuilder()
-    .setName('unvip')
-    .setDescription('Remove VIP from a user on Twitch and/or YouTube')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
-    .addStringOption(o => userOption(o, 'Username'))
-    .addStringOption(platformOption);
-
-  return [ban, vip, unvip].map(c => c.toJSON());
 }
 
 // ── Bot client + interaction router ────────────────────────────────────────
@@ -312,16 +286,19 @@ async function _startBot(discordJs, api) {
   });
 
   client.on('interactionCreate', async (interaction) => {
-    if (!interaction.isChatInputCommand()) return;
+    // Autocomplete interactions must reach the plugins too (options marked
+    // setAutocomplete(true) — e.g. /sendchat's message with $field
+    // suggestions). They are NOT chat-input commands, so the old gate here
+    // dropped them before any plugin could respond.
+    const isAutocomplete = typeof interaction.isAutocomplete === 'function'
+      && interaction.isAutocomplete();
+    if (!isAutocomplete && !interaction.isChatInputCommand()) return;
 
-    // ── Plugin commands first; core mod commands live on the façade's
-    //    dispatch (same path the dashboard uses).
-    const { handlePluginInteraction } = require('../index');
-    const handled = await handlePluginInteraction(interaction);
-    if (handled) return;
-
-    const discordCore = require('../../discord');
-    await discordCore.dispatchCommand(interaction.commandName, interaction);
+    // Issue #47: command handling is core-owned — one dispatcher serves
+    // every transport. Discord arrives here; the dashboard arrives via
+    // discord.dispatchCommand(); both funnel into commands.dispatchInteraction().
+    const { dispatchInteraction } = require('../../commands');
+    await dispatchInteraction(interaction);
   });
 
   await client.login(BOT_TOKEN);

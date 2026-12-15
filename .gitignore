@@ -45,3 +45,15 @@ src/plugins/user-colors/colors.json
 
 # banned-users persisted ban list (runtime state)
 src/bans.json
+
+# onscreen-text persisted rotation list (runtime state)
+src/plugins/onscreen-text/messages.json
+
+# reminder-editor persisted message lists (runtime state)
+src/plugins/reminder-editor/messages.json
+
+# viewer-registry persisted prior-names/seen rows (runtime state)
+src/plugins/viewer-registry/viewer-registry.json
+
+# punishment-tracker persisted records (runtime state)
+src/plugins/punishment-tracker/punishments.json

@@ -292,10 +292,10 @@ test('overlay scrolls top-down (vertical, downward)', () => {
   assert.ok(src.includes('flex-direction: column'), 'vertical strip');
   // top-down = starts above (-50%) moving to its natural position → content
   // enters from the top and travels downward through the frame.
-  const from = /@keyframes wheel-scroll\s*{[\s\S]*?from\s*{\s*transform:\s*translateY\((-?[\d.]+%)\)/.exec(src);
+  const from = /@keyframes wheel-scroll\s*{[\s\S]*?from\s*{\s*transform:\s*translateY\(calc\(-1 \* var\(--copy-h, (-?[\d.]+%)\)\)\)/.exec(src);
   const to   = /@keyframes wheel-scroll\s*{[\s\S]*?to\s*{\s*transform:\s*translateY\((-?[\d.]+%?)\)/.exec(src);
   assert.ok(from && to, 'keyframes present');
-  assert.strictEqual(from[1], '-50%', 'starts scrolled up (content above the fold)');
+  assert.strictEqual(from[1], '50%', 'starts scrolled up by one copy (pixel-pinned, -50% fallback)');
   assert.ok(to[1] === '0' || to[1] === '0%', 'ends at natural position → motion is downward (top-down)');
 });
 

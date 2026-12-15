@@ -434,6 +434,26 @@ function buildDashboardPage() {
   .mod-btn.danger:hover { background: rgba(255,82,82,0.1); border-color: #ff5252; }
   .mod-btn.cancel { color: var(--muted); }
   .mod-close { position: absolute; top: 12px; right: 14px; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
+  /* Viewer dossier panel (issue #49 — click-info plugin). Scrollable: the
+     dossier (prior names, XP, streak, color/badges, seen, punishments,
+     Discord history) is long; the modal itself stays fixed-height. */
+  .mod-info {
+    margin-bottom: 18px; border: 1px solid var(--border);
+    border-radius: 5px; background: var(--surface2);
+    max-height: 42vh; overflow-y: auto;
+  }
+  .mod-info-empty { padding: 10px; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+  .mod-info-section { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .mod-info-section:last-child { border-bottom: none; }
+  .mod-info-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+  .mod-info-row { font-size: 12px; color: var(--text); padding: 2px 0; font-family: var(--mono); overflow-wrap: anywhere; }
+  .mod-info-row b { font-weight: 700; }
+  .mod-info-dim { color: var(--muted); }
+  .mod-info-chip {
+    display: inline-flex; align-items: center; margin: 2px 4px 2px 0; padding: 1px 7px;
+    border-radius: 999px; font-size: 10px; font-weight: 700; font-family: var(--mono);
+    border: 1px solid var(--border); background: var(--surface);
+  }
   /* XP admin row (leveling plugin — dispatches /xp-add /xp-set /xp-remove) */
   .mod-xp {
     margin-bottom: 18px; padding: 10px; border: 1px solid var(--border);
@@ -1133,6 +1153,9 @@ function buildDashboardPage() {
     <button class="mod-close" id="mod-close">×</button>
     <h3 id="mod-username"></h3>
     <div class="mod-platform" id="mod-platform"></div>
+    <div class="mod-info" id="mod-info" hidden>
+      <div class="mod-info-empty" id="mod-info-body">loading dossier…</div>
+    </div>
     <div class="mod-xp" id="mod-xp">
       <div class="mod-xp-info" id="mod-xp-info">XP: loading…</div>
       <div class="mod-xp-controls">
@@ -1143,6 +1166,7 @@ function buildDashboardPage() {
       </div>
     </div>
     <div class="mod-actions">
+      <button class="mod-btn" id="mod-info-btn">ℹ View info</button>
       <button class="mod-btn" id="mod-timeout-60">⏱ Timeout 60s</button>
       <button class="mod-btn" id="mod-timeout-600">⏱ Timeout 10 min</button>
       <button class="mod-btn" id="mod-timeout-3600">⏱ Timeout 1 hour</button>
@@ -3051,11 +3075,131 @@ ${collisionBrowserJs()}
     document.getElementById('mod-username').textContent = username;
     document.getElementById('mod-platform').textContent =
       (platform === 'youtube' ? '▶ YouTube' : '◆ Twitch') + ' · click an action below';
+    // Issue #49 — dossier panel starts collapsed on every open; a stale
+    // dossier from the previous viewer must never flash in.
+    const infoPanel = document.getElementById('mod-info');
+    infoPanel.hidden = true;
+    document.getElementById('mod-info-body').textContent = 'loading dossier…';
     modOverlay.classList.add('open');
     loadModXp(username);
   }
 
   function closeModModal() { modOverlay.classList.remove('open'); }
+
+  // ── Viewer dossier (issue #49 — click-info plugin) ─────────────────────
+  // "ℹ View info" fetches POST /dashboard/action { action: 'click-info' }
+  // and renders every store the bot keeps on this viewer inside the modal:
+  // prior names, XP/level, streak, name color + badges, first/last seen,
+  // punishment history (#50) and — when the Discord bot is up — their
+  // recent mirror-channel message history.
+
+  async function toggleModInfo() {
+    const panel = document.getElementById('mod-info');
+    const body  = document.getElementById('mod-info-body');
+    if (!panel.hidden) { panel.hidden = true; return; }
+    panel.hidden = false;
+    body.className = 'mod-info-empty';
+    body.textContent = 'loading dossier…';
+    try {
+      const resp = await fetch('/dashboard/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'click-info', username: modTarget.username }),
+      });
+      if (resp.status === 401) {
+        window.location.href = '/dashboard/login?redirect=' + encodeURIComponent('/dashboard');
+        return;
+      }
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || !data.ok) {
+        body.textContent = '⚠ ' + ((data && data.error) || ('HTTP ' + resp.status));
+        return;
+      }
+      renderModInfo(data);
+    } catch (e) {
+      console.warn('[dashboard] click-info request failed:', e);
+      body.textContent = '⚠ ' + e.message;
+    }
+  }
+
+  function modInfoRow(label, value, dim) {
+    return '<div class="mod-info-row' + (dim ? ' mod-info-dim' : '') + '">' +
+      '<b>' + label + '</b> ' + value + '</div>';
+  }
+
+  function renderModInfo(d) {
+    const body = document.getElementById('mod-info-body');
+    body.className = '';
+    const esc2 = s => String(s ?? '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    let html = '';
+
+    // Identity: current name, prior names, first/last seen (#51/#52)
+    html += '<div class="mod-info-section"><div class="mod-info-title">Identity</div>';
+    html += modInfoRow('Name', '<b>' + esc2(d.username) + '</b>');
+    html += modInfoRow('Prior names', d.priorNames && d.priorNames.length
+      ? d.priorNames.map(esc2).join(' · ') : '<span class="mod-info-dim">none on record</span>');
+    html += modInfoRow('First seen', esc2(d.firstSeenLabel || 'never'));
+    html += modInfoRow('Last seen', esc2(d.lastSeenLabel || 'never')
+      + (d.lastSeenBeforeStream ? ' <span class="mod-info-dim">(before this stream)</span>' : ''));
+    html += '</div>';
+
+    // Progress: XP / level / streak
+    html += '<div class="mod-info-section"><div class="mod-info-title">Progress</div>';
+    html += modInfoRow('XP', d.xp != null ? d.xp.toLocaleString() + ' · level ' + d.level : '<span class="mod-info-dim">no level data</span>');
+    html += modInfoRow('Watch streak', d.streak != null
+      ? d.streak + ' day' + (d.streak === 1 ? '' : 's')
+      : '<span class="mod-info-dim">no streak data</span>');
+    html += '</div>';
+
+    // Presentation: color + badges
+    html += '<div class="mod-info-section"><div class="mod-info-title">Presentation</div>';
+    html += modInfoRow('Chat color', d.color
+      ? '<span class="mod-info-chip" style="color:' + esc2(d.color) + ';border-color:' + esc2(d.color) + '">' +
+        esc2(d.color) + (d.color === 'rainbow' ? ' 🌈' : '') + '</span>'
+      : '<span class="mod-info-dim">none set</span>');
+    if (d.badges && d.badges.length) {
+      html += modInfoRow('Badges', d.badges.map(b =>
+        '<span class="mod-info-chip" style="color:' + esc2(b.color) + ';border-color:' + esc2(b.color) + '">' +
+        esc2(b.label) + '</span>').join(' '));
+    }
+    html += '</div>';
+
+    // Punishments (#50): count + actual time served + recent reasons
+    const p = d.punishments;
+    if (p) {
+      html += '<div class="mod-info-section"><div class="mod-info-title">Punishments</div>';
+      if (!p.count) {
+        html += modInfoRow('History', '<span class="mod-info-dim">clean — never punished</span>', true);
+      } else {
+        const totalMin = Math.round(p.totalSec / 60);
+        html += modInfoRow('Count', String(p.count));
+        html += modInfoRow('Time served', p.ongoing
+          ? p.totalSec + 's + ongoing (' + p.ongoingSec + 's so far)'
+          : (totalMin >= 60 ? Math.floor(totalMin / 60) + 'h ' + (totalMin % 60) + 'm' : totalMin + 'm'));
+        const recent = (p.records || []).slice(-3).reverse();
+        for (const r of recent) {
+          const when = r.at ? new Date(r.at).toISOString().slice(0, 16).replace('T', ' ') + 'Z' : '?';
+          const kind  = r.durationSec ? 'timeout ' + r.durationSec + 's' : 'ban';
+          const dur   = r.actualSec != null ? ' · served ' + r.actualSec + 's' : ' · ongoing';
+          html += modInfoRow(when, esc2(kind + dur + (r.reason ? ' — ' + r.reason : '')), true);
+        }
+      }
+      html += '</div>';
+    }
+
+    // Discord mirror history (best-effort; omitted when the bot is down)
+    if (d.discordHistory && d.discordHistory.length) {
+      html += '<div class="mod-info-section"><div class="mod-info-title">Discord mirror history</div>';
+      for (const m of d.discordHistory) {
+        html += modInfoRow(esc2(m.atLabel || ''), esc2((m.text || '').slice(0, 120)), true);
+      }
+      html += '</div>';
+    }
+
+    body.innerHTML = html;
+  }
 
   // ── XP admin (leveling plugin) ─────────────────────────────────────────────
   // The mod modal dispatches the leveling plugin's /xp-* slash commands via
@@ -3143,6 +3287,7 @@ ${collisionBrowserJs()}
 
   document.getElementById('mod-close').addEventListener('click', closeModModal);
   document.getElementById('mod-cancel').addEventListener('click', closeModModal);
+  document.getElementById('mod-info-btn').addEventListener('click', toggleModInfo);
   document.getElementById('mod-timeout-60').addEventListener('click',   () => sendModAction('timeout', 60));
   document.getElementById('mod-timeout-600').addEventListener('click',  () => sendModAction('timeout', 600));
   document.getElementById('mod-timeout-3600').addEventListener('click', () => sendModAction('timeout', 3600));

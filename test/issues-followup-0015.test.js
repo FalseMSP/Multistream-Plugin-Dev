@@ -65,8 +65,12 @@ test('the list is compact: tight gap, smaller font, tight leading', () => {
 
 test('scroll duration re-tuned for the compact rows', () => {
   const src = fs.readFileSync(OVERLAY_HTML, 'utf8');
-  // ~1.6s per member (compact rows pass quicker than the old 3.5s)
-  assert.ok(src.includes('payload.members.length * 1.6'), 'per-member duration is 1.6s');
+  // ~1.6s per row (compact rows pass quicker than the old 3.5s). The
+  // viewport-fill follow-up pads each copy with k repetitions, so the
+  // formula is now (members × k) × 1.6 — same per-row pace, applied to the
+  // padded row count so the wheel doesn't speed up when the list is short.
+  assert.ok(src.includes('payload.members.length * k'), 'row count scales with the pad k');
+  assert.ok(src.includes('rowsTotal * 1.6'), 'per-row duration is 1.6s');
   assert.ok(!src.includes('payload.members.length * 3.5'), 'old 3.5s duration gone');
 });
 

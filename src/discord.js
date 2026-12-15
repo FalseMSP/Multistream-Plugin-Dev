@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Discord façade (core) — issue #36
+ * Discord façade (core) — issues #36 + #47
  * ─────────────────────────────────────────────────────────────────────────
  * The core no longer contains Discord handling: this module is a thin,
  * dependency-free façade that the src/plugins/discord plugin attaches to
@@ -15,6 +15,16 @@
  * pipelines all work without it. Installing discord.js and setting
  * DISCORD_BOT_TOKEN brings the slash commands and embeds back.
  *
+ * Issue #47 ("move command handling outside of the discord plugin"):
+ * command METADATA, the merged command list and dispatch are now owned by
+ * the core commands module (src/commands.js) — not by this façade and not
+ * by the plugin. This module keeps its public shape (sendChat/sendRedeem/
+ * sendDonation/registerCommands/onModAction/dispatchCommand/coreCommandsMeta/
+ * getPluginCommandsMeta) but forwards every command concern there, so
+ * DISABLING the discord plugin leaves all command paths intact: chat
+ * !commands, the dashboard command panel and moderation modals never
+ * routed through the plugin in the first place.
+ *
  * ── How the façade works ──────────────────────────────────────────────────
  *   • Plugin attachment: src/plugins/discord calls
  *       registerDiscordExtension({ api })
@@ -22,15 +32,11 @@
  *     registerCommands/client.
  *   • Without the plugin every method is a logged no-op (or resolves
  *     with a warning), so callers never need to know.
- *   • Mod-action handlers (/ban /vip /unvip plumbing) still register here:
- *     the DASHBOARD dispatches those commands even without the plugin
- *     (the handlers act on Twitch/YouTube directly — moderation must not
- *     depend on Discord being up).
  *
  * ── Public API (unchanged from the pre-split module) ─────────────────────
  *   startDiscordBot()   → Promise<api>  (the façade itself — compat shim:
  *                                          index.js awaits this)
- *   dispatchCommand(name, interaction) → Promise
+ *   dispatchCommand(name, interaction) → Promise  (core commands dispatch)
  *   coreCommandsMeta                       (static metadata for /ban /vip /unvip)
  *   getPluginCommandsMeta()                (from the plugin pipeline, as before)
  *
@@ -40,6 +46,7 @@
  */
 
 const log = require('./logger');
+const commands = require('./commands');
 
 // ── Extension hook ──────────────────────────────────────────────────────────
 
@@ -67,53 +74,14 @@ function extensionStatus() {
 
 // ── Core mod commands metadata (static — no discord.js needed) ───────────────
 
-const PLATFORM_CHOICE = [
-  { name: 'Both',    value: 'both'    },
-  { name: 'Twitch',  value: 'twitch'  },
-  { name: 'YouTube', value: 'youtube' },
-];
-
-/**
- * Same shape the real builder produced (options: name/description/required/
- * choices), consumed by the dashboard's "/ Commands" panel builder.
- */
-const coreCommandsMeta = [
-  {
-    name:        'ban',
-    description: 'Ban a user from Twitch and/or YouTube',
-    options: [
-      { name: 'user',     description: 'Username to ban', required: true,  choices: null },
-      { name: 'reason',   description: 'Ban reason',      required: false, choices: null },
-      { name: 'platform', description: 'Platform',         required: false,
-        choices: PLATFORM_CHOICE },
-    ],
-  },
-  {
-    name:        'vip',
-    description: 'Grant VIP to a user on Twitch and/or YouTube',
-    options: [
-      { name: 'user',     description: 'Username',         required: true,  choices: null },
-      { name: 'platform', description: 'Platform',         required: false,
-        choices: PLATFORM_CHOICE },
-    ],
-  },
-  {
-    name:        'unvip',
-    description: 'Remove VIP from a user on Twitch and/or YouTube',
-    options: [
-      { name: 'user',     description: 'Username',         required: true,  choices: null },
-      { name: 'platform', description: 'Platform',         required: false,
-        choices: PLATFORM_CHOICE },
-    ],
-  },
-];
+// Owned by src/commands.js since issue #47; re-exported here so existing
+// importers (dashboard page builder, tests) keep working unchanged.
+const coreCommandsMeta = commands.coreCommandsMeta;
 
 // ── Mod-action handlers (registered by index.js, core-owned) ────────────────
 
-const _modHandlers = { ban: null, vip: null, unvip: null };
-
 function onModAction(action, fn) {
-  _modHandlers[action] = fn;
+  commands.onModAction(action, fn);
 }
 
 // ── Public façade methods ───────────────────────────────────────────────────
@@ -158,50 +126,21 @@ function registerCommands() {
 
 /**
  * Dispatch a slash command by name from a non-Discord caller (e.g. the
- * dashboard). Core mod commands (ban/vip/unvip) run through the handlers
- * registered by index.js — moderation works WITHOUT the extension.
- * Plugin commands forward to the plugin pipeline as before.
+ * dashboard). Command handling is core-owned since issue #47: the core
+ * dispatcher routes plugin commands through the plugin pipeline and the
+ * core mod commands (ban/vip/unvip) through the handlers registered by
+ * index.js — moderation works WITHOUT the extension.
  *
  * @param {string} name        'ban' | 'vip' | 'unvip' | <plugin command>
  * @param {object} interaction synthetic interaction (dashboard-built) or real
  */
 async function dispatchCommand(name, interaction) {
-  // ── Plugin commands — straight through to the plugin pipeline ───────────
-  if (name !== 'ban' && name !== 'vip' && name !== 'unvip') {
-    const { handlePluginInteraction } = require('./plugins/index');
-    await handlePluginInteraction(interaction);
-    return;
-  }
-
-  // ── Core mod commands ──────────────────────────────────────────────────
-  const user     = interaction.options.getString('user')     ?? '';
-  const platform = interaction.options.getString('platform') ?? 'both';
-  const reason   = interaction.options.getString('reason')   ?? 'No reason provided';
-
-  if (!user) {
-    await interaction.editReply('⚠️ No username provided');
-    return;
-  }
-
-  await interaction.deferReply({ ephemeral: true });
-
-  async function run(platformKey, action) {
-    const handler = _modHandlers[action];
-    if (!handler) { await interaction.followUp(`⚠️ No ${platformKey} handler for /${action}`); return; }
-    try {
-      await handler(platformKey, user, reason);
-      await interaction.followUp(`✅ /${action} applied to **${user}** on ${platformKey}`);
-    } catch (err) {
-      await interaction.followUp(`❌ ${platformKey} error: ${err.message}`);
-      log.error(`/${name} ${platformKey} error:`, err);
-    }
-  }
-
-  const platforms = platform === 'both' ? ['twitch', 'youtube'] : [platform];
-
-  if      (name === 'ban')   for (const p of platforms) await run(p, 'ban');
-  else if (name === 'vip')   for (const p of platforms) await run(p, 'vip');
-  else if (name === 'unvip') for (const p of platforms) await run(p, 'unvip');
+  const handled = await commands.dispatchInteraction(
+    // dispatchInteraction reads commandName — the dashboard's synthetic
+    // interactions carry it; normalise defensively for older callers.
+    { ...interaction, commandName: interaction?.commandName ?? name },
+  );
+  return handled;
 }
 
 /**
@@ -210,6 +149,14 @@ async function dispatchCommand(name, interaction) {
  */
 function getPluginCommandsMeta() {
   return require('./plugins/index').getPluginCommandsMeta();
+}
+
+/**
+ * The merged command list (core + plugins) since issue #47 — the dashboard
+ * command panel and the Discord registration both consume this one source.
+ */
+function getCommandList() {
+  return commands.buildCommandList();
 }
 
 // ── Compat: startDiscordBot() ───────────────────────────────────────────────
@@ -237,6 +184,7 @@ module.exports = {
   dispatchCommand,
   coreCommandsMeta,
   getPluginCommandsMeta,
+  getCommandList,
 
   // Extension-facing (issue #36)
   registerDiscordExtension,

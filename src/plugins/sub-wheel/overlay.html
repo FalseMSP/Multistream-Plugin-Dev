@@ -46,7 +46,19 @@
        • the two copies are the strip's ONLY children (no stray whitespace
          text nodes: both are injected via innerHTML in one string),
          so strip height is exactly copy × 2 and translateY(-50%) moves
-         by precisely one copy. */
+         by precisely one copy.
+
+     Follow-up 2 ("the end of the list just pops out of existence") —
+     seamless wrapping ALSO requires each copy to be at least as TALL as
+     the viewport. A copy shorter than the viewport leaves a blank band
+     below the strip; at the wrap instant the strip's usable span is only
+     2 copy heights tall, so for a short list (few members, small vh)
+     the bottom of the overlay shows the list's tail vanishing into a
+     blank band — the pop-out. The fix is in render(): each copy holds
+     k = ceil(viewportH / copyH) repetitions of the list (k ≥ 1), so a
+     copy is always at least viewport-tall and every phase of the loop
+     shows content everywhere in the frame. Repetition happens INSIDE
+     each .copy, so the two-copy strip math is untouched.
 
   .wheel {
     height: 100%;
@@ -66,10 +78,19 @@
   }
 
   /* Positive Y = downward motion, so the list ENTERS from the top and
-     exits at the bottom — the requested top-down scroll. -50% of the
-     strip == one copy exactly (see the note above). */
+     exits at the bottom — the requested top-down scroll.
+
+     Follow-up 3 (the pop-out STILL observed after the copy-fill fix):
+     translateY(-50%) is a percentage of the strip's total height, and
+     browsers compute vh units + flex gaps with sub-pixel rounding — the
+     strip's real height is 2 copies ± a fraction of a pixel. The wrap
+     distance is then NOT exactly one copy, so every lap drifts by the
+     error and the list's tail visibly jumps/pops at the seam. Fix: the
+     render() pass MEASURES the copy height and pins the animation to
+     ABSOLUTE pixels via --copy-h, falling back to -50% only for the one
+     pre-measurement frame. */
   @keyframes wheel-scroll {
-    from { transform: translateY(-50%); }
+    from { transform: translateY(calc(-1 * var(--copy-h, 50%))); }
     to   { transform: translateY(0); }
   }
 
@@ -158,7 +179,8 @@
   const wheel = document.getElementById('wheel');
   const SSE_ID = 'sub-wheel';
 
-  let lastPayload = null;
+  let lastPayload = null;   // member-list signature (no-op re-render guard)
+  let lastMembers = null;   // cached member array (geometry-only rebuilds)
 
   function esc(v) {
     return String(v ?? '').replace(/[&<>"']/g, c => ({
@@ -182,6 +204,16 @@
       const delay = (i * 0.7).toFixed(2);
       return `<span class="member t${m.tier}${plat}" style="animation-delay:${delay}s">${esc(m.username)}</span>`;
     }).join('');
+  }
+
+  /** Build ONE copy of the wheel content: k repetitions of the member
+   *  list, where k is just enough for the copy to be at least viewport-
+   *  tall (see "Follow-up 2" in the CSS). Returned as one string so the
+   *  caller can inject it without creating stray text nodes. */
+  function buildCopy(one, k) {
+    let rows = '';
+    for (let r = 0; r < k; r++) rows += one;
+    return `<div class="copy" data-k="${k}">${rows}</div>`;
   }
 
   function render(payload) {
@@ -218,38 +250,101 @@
       } catch { /* unreadable matrix — restart cleanly from the top */ }
     }
 
+    // Cache the payload for geometry-only rebuilds (resize / font swap):
+    // those re-derive k from the CURRENT measurement without waiting for
+    // the next SSE push.
+    lastPayload = sig;
+    lastMembers = payload.members.slice();
+
     if (!payload.members.length) {
       wheel.innerHTML = '<div class="empty">no active subs yet — the wheel starts with the first sub/member</div>';
-      lastPayload = sig;
       return;
     }
 
-    // Two copies of the list, each wrapped in .copy (the rhythm carriers —
-    // intra-list gap and trailing clearance live ON the copy so strip
-    // height is exactly copy × 2; see the seam note in the CSS).
     const one = renderMembers(payload.members);
-    // Duration scales with list length: ~1.6s per member (compact rows pass
-    // quicker), clamped 12–240s.
-    const dur = Math.min(240, Math.max(12, payload.members.length * 1.6));
+
+    // ── Viewport fill (Follow-up 2) ──────────────────────────────────────
+    // A copy must be at least viewport-tall or the wrap shows the list's
+    // tail popping into a blank band. Render once with k=1, MEASURE the
+    // real copy height, then re-render with k = ceil(vh / copyH) so the
+    // padded copy covers the viewport at every phase of the loop.
+    wheel.innerHTML =
+      `<div class="strip">` +
+      `<div class="copy" data-k="1">${one}</div><div class="copy" data-k="1">${one}</div>` +
+      `</div>`;
+    const vh = wheel.clientHeight; // the overlay's visible height
+    const copyH = wheel.querySelector('.copy').getBoundingClientRect().height;
+    let k = 1;
+    if (copyH > 0 && vh > 0) k = Math.max(1, Math.ceil((vh + 1) / copyH));
+
+    // Total visible rows drive the duration: ~1.6 s per member per
+    // repetition, clamped 12–240 s. k repeats means the wheel shows each
+    // name k times before wrapping, so the pass takes proportionally
+    // longer — the per-name pace the eye sees stays the same.
+    const rowsTotal = payload.members.length * k;
+    const dur = Math.min(240, Math.max(12, rowsTotal * 1.6));
+
+    const padded = buildCopy(one, k);
     wheel.innerHTML =
       `<div class="strip" style="--wheel-duration:${dur}s">` +
-      `<div class="copy">${one}</div><div class="copy">${one}</div>` +
+      `${padded}${padded}` +
       `</div>`;
 
-    // Position-carry: solve y(p) = H/2·(p−1) for p at the old translateY,
-    // reduced mod 1 (the loop is periodic with one copy height). Measured
-    // and applied synchronously before the first painted frame, so there is
-    // no flash at the wrong position. translateY never changes the strip's
-    // HEIGHT, so the measurement is valid even if the fresh animation has
-    // already interpolated its first transform.
-    const strip = wheel.querySelector('.strip');
-    const H = strip.getBoundingClientRect().height;
+    // ── Follow-up 3: pin the wrap distance to the MEASURED copy height ──
+    // -50% of the strip drifts when vh/gap sub-pixel rounding makes the
+    // strip's height ≠ 2 × copy (the residual pop-out at the seam). The
+    // real copy height, in px, is written to --copy-h so the keyframe's
+    // calc() translates by EXACTLY one copy every lap — the second copy
+    // is pixel-identical to the first, so the swap is invisible.
+    const stripEl = wheel.querySelector('.strip');
+    const measuredCopyH = stripEl.querySelector('.copy').getBoundingClientRect().height;
+    if (measuredCopyH > 0) stripEl.style.setProperty('--copy-h', measuredCopyH + 'px');
+
+    // Position-carry: the loop is periodic with period one copy height —
+    // y(p) = copyH·(p−1) for p ∈ [0,1). p = yOld mod copyH (both measured
+    // in px), applied as a negative animation-delay before the first
+    // painted frame so a membership change never snaps the wheel. Falls
+    // back to the old strip-height ratio for the one pre-measure frame.
+    const H = stripEl.getBoundingClientRect().height;
     if (yOld !== null && H > 0) {
-      const p = ((1 + (2 * yOld) / H) % 1 + 1) % 1;
-      strip.style.animationDelay = (-(p * dur)).toFixed(4) + 's';
+      const copyH = measuredCopyH > 0 ? measuredCopyH : H / 2;
+      const p = ((yOld / copyH) % 1 + 1) % 1;
+      stripEl.style.animationDelay = (-(p * dur)).toFixed(4) + 's';
     }
-    lastPayload = sig;
   }
+
+  // ── Geometry re-check (Follow-up 2) ─────────────────────────────────────
+  // A resize of the OBS browser source, or a late webfont swap, changes
+  // the viewport/copy ratio and can break the viewport-fill invariant
+  // (copy ≥ viewport). Debounced: resize events fire per-frame during a
+  // drag; re-measure once things settle, then rebuild ONLY when the
+  // required repetition count k actually changed. The rebuild goes through
+  // render() so position-carry keeps the wheel where it was.
+  let geomTimer = null;
+  function scheduleGeometryCheck() {
+    if (geomTimer !== null) clearTimeout(geomTimer);
+    geomTimer = setTimeout(() => { geomTimer = null; checkGeometry(); }, 150);
+  }
+
+  function checkGeometry() {
+    const strip = wheel.querySelector('.strip');
+    const copy = strip?.querySelector('.copy');
+    if (!strip || !copy) return;
+    const vh = wheel.clientHeight;
+    const copyH = copy.getBoundingClientRect().height;
+    if (copyH <= 0 || vh <= 0 || !lastMembers) return;
+    const kNow  = Math.max(1, Math.ceil((vh + 1) / copyH));
+    const kBuilt = parseInt(copy.getAttribute('data-k') || '1', 10);
+    if (kNow === kBuilt) return; // invariant intact — nothing to do
+    // Geometry changed → rebuild from the cached member list. render() is
+    // normally signature-gated, but this is a GEOMETRY rebuild with member
+    // data identical to what's on screen, so bypass the gate explicitly.
+    lastPayload = null;
+    render({ members: lastMembers });
+  }
+
+  window.addEventListener('resize', scheduleGeometryCheck);
+  document.fonts?.ready?.then?.(scheduleGeometryCheck);
 
   // ── SSE: live section updates (same protocol as every overlay page) ──────
   function connectSSE() {

@@ -224,7 +224,7 @@ test('payload shape: messages + current + rotateMs + count', () => {
   assert.deepStrictEqual(
     Object.keys(p).sort(),
     ['count', 'hiddenCount', 'index', 'messages', 'resolved',
-     'resolvedPreview', 'rotateMs', 'slots', 'visibleCount']);
+     'resolvedPreview', 'rotateMs', 'slots', 'streamState', 'visibleCount']);
   assert.strictEqual(p.count, 1);
   assert.strictEqual(p.visibleCount, 1);
   assert.strictEqual(p.hiddenCount, 0);

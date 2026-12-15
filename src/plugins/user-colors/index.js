@@ -98,7 +98,7 @@ const YT_MSG_MAX = 200; // hard YouTube liveChatMessages.insert cap
 /**
  * @typedef {Object} ColorEntry
  * @property {string} color   hex color
- * @property {'chosen'|'random'} source  how the color was decided
+ * @property {'chosen'|'native'|'random'} source  how the color was decided
  */
 /** @type {Map<string, ColorEntry>} lowercase username → persisted color */
 const _colors = new Map();
@@ -131,11 +131,14 @@ function _loadColors() {
         // Accept hex colors AND the 'rainbow' sentinel (issue #27): a strict
         // HEX_RE-only check here silently dropped every saved rainbow on
         // restart — the viewer lost their T3 perk and resolveColor() then
-        // overwrote it with a random default on the next save.
+        // overwrote it with a random default on the next save. Issue #48
+        // adds the 'native' source (a Twitch-adopted default) — persisted
+        // and reloaded like any other non-chosen default.
         if (color === 'rainbow' || HEX_RE.test(color)) {
           _colors.set(username.toLowerCase(), {
             color,
-            source: entry.source === 'chosen' ? 'chosen' : 'random',
+            source: entry.source === 'chosen' ? 'chosen'
+              : entry.source === 'native' ? 'native' : 'random',
           });
         }
       }
@@ -182,31 +185,58 @@ function _replyFnFor(msg, chatReply) {
 
 /**
  * Resolve the display color for a viewer and persist defaults so they stick.
- * Order: chosen > random-default > native. Call sites may pass the message's
+ * Order: chosen > native > random-default. Call sites may pass the message's
  * platform-native color (Twitch IRC color tag; empty/absent for YouTube).
+ *
+ * Issue #48 ("user colors don't default to their color on twitch"):
+ * Twitch's own color tag used to pass through only when we had NOTHING
+ * stored for the viewer — but a previously assigned RANDOM default (from a
+ * YouTube sighting, or from before Twitch sent a color) masked the viewer's
+ * real Twitch color forever. People who picked a color on Twitch expected
+ * it to show here automatically, and it didn't. Now:
+ *   1. a stored CHOSEN color (via !color) always wins — !color stays the
+ *      override, and existing picks (rainbow included) keep working;
+ *   2. a Twitch-native color is PERSISTED as the viewer's sticky default
+ *      the first time one arrives (and refreshed if Twitch's value
+ *      changes), so it survives the random-default case and restarts;
+ *   3. the random palette fallback still covers YouTube and Twitch users
+ *      with no native color at all.
  *
  * @param {string} username  any casing
  * @param {string} [nativeColor]  platform-provided color (may be '' / null)
+ * @param {string} [platform]  'twitch' | 'youtube' (gates rule 2 to Twitch)
  * @returns {string} resolved hex color (always — falls back to a random pick)
  */
-function resolveColor(username, nativeColor) {
+function resolveColor(username, nativeColor, platform) {
   const key = String(username ?? '').toLowerCase();
   if (!key) return PALETTE[0].hex;
 
-  // 1. Anything persisted (chosen or previously assigned random default) wins.
+  // 1. A deliberate !color choice always wins — the documented override.
   const stored = _colors.get(key);
-  if (stored) return stored.color;
+  if (stored?.source === 'chosen') return stored.color;
 
-  // 2. Platform-native color (e.g. a Twitch viewer's own Twitch color) passes
-  //    through untouched — we never override Twitch with a random pick.
-  if (typeof nativeColor === 'string' && HEX_RE.test(nativeColor.trim())) {
-    return nativeColor.trim().toUpperCase();
+  // 2. Twitch-native color becomes the viewer's sticky default (issue #48).
+  //    Twitch messages only: YouTube never sends a color, and an empty tag
+  //    (unverified / default-color users) must not clobber an earlier value.
+  const nativeHex
+    = typeof nativeColor === 'string' ? nativeColor.trim().toUpperCase() : '';
+  if (platform === 'twitch' && HEX_RE.test(nativeHex)) {
+    if (!stored || stored.color !== nativeHex) {
+      _colors.set(key, { color: nativeHex, source: 'native' });
+      _scheduleSave();
+      if (!stored) log.debug(`[user-colors] Adopted Twitch-native color for ${key}: ${nativeHex}`);
+    }
+    return nativeHex;
   }
 
-  // 3. Brand-new viewer with no color at all: assign a random default from
+  // 3. Anything else persisted (a previously assigned default) still wins
+  //    over a fresh random pick so colors stay stable across messages.
+  if (stored) return stored.color;
+
+  // 4. Brand-new viewer with no color at all: assign a random default from
   //    the Twitch palette and persist it so it's stable across messages,
-  //    sessions and restarts ("random by default"). The rainbow sentinel is
-  //    EXCLUDED — it's a T3-gated perk (issue #27), never a free random pick.
+  //    sessions and restarts. The rainbow sentinel is EXCLUDED — it's a
+  //    T3-gated perk (issue #27), never a free random pick.
   const pool = PALETTE.filter(c => c.hex !== 'rainbow');
   const pick = pool[Math.floor(Math.random() * pool.length)];
   _colors.set(key, { color: pick.hex, source: 'random' });
@@ -313,11 +343,11 @@ async function processMessage(msg) {
       return { message: null }; // suppress the command from the main feed
     }
     // Some other command — still gets a resolved color for consistent badges.
-    return { message: { ...msg, color: resolveColor(username, msg.color) } };
+    return { message: { ...msg, color: resolveColor(username, msg.color, msg.platform) } };
   }
 
   // ── Regular chat: stamp the resolved color ────────────────────────────────
-  return { message: { ...msg, color: resolveColor(username, msg.color) } };
+  return { message: { ...msg, color: resolveColor(username, msg.color, msg.platform) } };
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────

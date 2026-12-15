@@ -232,6 +232,13 @@ function getPluginCommands() {
 /**
  * Route a slash command interaction to the owning plugin.
  * Returns true if a plugin handled it, false otherwise.
+ *
+ * Autocomplete interactions (interaction.isAutocomplete()) route to the
+ * plugin's handleAutocomplete() BEFORE the command handler — Discord sends
+ * these as the user types in an option marked setAutocomplete(true), and
+ * they must be answered with respond() within 3 seconds or the user sees
+ * "This command failed to load". Previously the dispatcher returned early
+ * on non-chat-input interactions, so plugin autocompletes never fired.
  */
 async function handlePluginInteraction(interaction) {
   for (const plugin of _plugins) {
@@ -245,6 +252,22 @@ async function handlePluginInteraction(interaction) {
 
     const names = list.map(c => (typeof c.toJSON === 'function' ? c.toJSON().name : c.name));
     if (!names.includes(interaction.commandName)) continue;
+
+    if (typeof interaction.isAutocomplete === 'function' && interaction.isAutocomplete()) {
+      if (typeof plugin.handleAutocomplete === 'function') {
+        try {
+          await plugin.handleAutocomplete(interaction);
+        } catch (err) {
+          log.error(`[Plugins] Autocomplete error in ${plugin.id}:`, err.message);
+          try { await interaction.respond([]); } catch { /* already responded */ }
+        }
+      } else {
+        // An option was declared autocomplete but the plugin has no
+        // handler — answer with an empty list so Discord doesn't hang.
+        try { await interaction.respond([]); } catch { /* already responded */ }
+      }
+      return true;
+    }
 
     if (typeof plugin.handleInteraction !== 'function') {
       await interaction.reply({ content: `⚠️ Plugin \`${plugin.id}\` has no interaction handler.`, ephemeral: true });

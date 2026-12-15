@@ -751,6 +751,10 @@ async function startTwitch(queue) {
       // the member-tiers plugin (issue #26) for subscriber-tier XP/points
       // boosts and supporter badges on the dashboard / overlay (issue #30).
       twitchBadges:    tags['badges-raw'] ?? tags.badges ?? '',
+      // Stable Twitch user id (IRC 'user-id' tag) — the viewer-registry
+      // plugin (issues #51/#52) keys prior-name history on it, the same way
+      // yt-identity keys YouTube renames on channelId.
+      userId:          tags['user-id'] ?? '',
     });
   });
 

@@ -261,4 +261,90 @@ test('onscreen-text resolved preview still expands (regression)', () => {
     'the raw-text payload still resolves for the overlay');
 });
 
+console.log('── follow-up: /sendchat — Discord-native $field support ──');
+//
+// "/sendchat $game doesn't get replaced" — sendchat is a Discord slash
+// command, so its "text field" is a Discord option, not a dashboard input.
+// Three gaps: the message option never declared autocomplete, the
+// dispatcher dropped isAutocomplete() interactions before plugins could
+// respond, and the handler sent the raw text (no applyFields).
+
+test('sendchat: the message option is declared autocomplete', () => {
+  const fresh = (p) => { delete require.cache[require.resolve(p)]; return require(p); };
+  const plugin = fresh('../src/plugins/sendchat');
+  const json = plugin.command.toJSON();
+  const msg = json.options.find(o => o.name === 'message');
+  assert.ok(msg, 'message option exists');
+  assert.strictEqual(msg.autocomplete, true, 'setAutocomplete(true)');
+  assert.ok(typeof plugin.handleAutocomplete === 'function',
+    'plugin exports handleAutocomplete');
+});
+
+test('dispatcher: autocomplete interactions reach the plugin, not the void', () => {
+  const src = fs.readFileSync(
+    path.resolve(__dirname, '..', 'src/plugins/discord/index.js'), 'utf8');
+  // The old gate dropped everything that wasn't a chat-input command.
+  assert.ok(src.includes('isAutocomplete'), 'the interactionCreate gate checks autocomplete');
+  assert.ok(!/if\s*\(!interaction\.isChatInputCommand\(\)\)\s*return;/.test(src),
+    'the old isChatInputCommand-only early return is gone');
+  const pluginsSrc = fs.readFileSync(
+    path.resolve(__dirname, '..', 'src/plugins/index.js'), 'utf8');
+  assert.ok(pluginsSrc.includes('handleAutocomplete'),
+    'plugin router knows about handleAutocomplete');
+  assert.ok(pluginsSrc.includes('interaction.respond([])'),
+    'unhandled/failed autocompletes answer EMPTY so Discord UI never hangs');
+});
+
+test('sendchat: handleAutocomplete serves $field suggestions natively', async () => {
+  const fresh = (p) => { delete require.cache[require.resolve(p)]; return require(p); };
+  const plugin = fresh('../src/plugins/sendchat');
+  const responded = [];
+  const respond = async (rows) => { responded.push(rows); };
+  await plugin.handleAutocomplete({
+    options: { getFocused: () => ({ name: 'message', value: 'come watch $ga' }) },
+    respond,
+  });
+  assert.ok(Array.isArray(responded[0]), 'responded with a row list');
+  const row = responded[0].find(r => r.value.includes('$game'));
+  assert.ok(row, 'a $game completion is offered for "$ga"');
+  assert.strictEqual(row.value, 'come watch $game ',
+    'completion keeps the typed prefix and appends "$game "');
+  assert.ok(row.name.includes('$game'), 'row name shows the field');
+  assert.ok(responded[0].length <= 25, 'Discord caps suggestions at 25');
+
+  // No "$" typed → no suggestions (nothing to complete).
+  responded.length = 0;
+  await plugin.handleAutocomplete({
+    options: { getFocused: () => ({ name: 'message', value: 'plain text' }) },
+    respond,
+  });
+  assert.strictEqual(responded[0].length, 0, 'no $ segment → empty response');
+});
+
+test('sendchat: $fields resolve before the text goes out', async () => {
+  const rf = require('../src/replacement-fields');
+  rf.registerField('$acgame', () => 'Pixel Painting', { description: 'test game' });
+  rf.registerField('$acview', () => '12', { description: 'test viewers' });
+  const fresh = (p) => { delete require.cache[require.resolve(p)]; return require(p); };
+  const plugin = fresh('../src/plugins/sendchat');
+  const sent = [];
+  plugin.onChatReady({ twitch: async (t) => sent.push(['twitch', t]), youtube: null });
+  await plugin.handleInteraction({
+    commandName: 'sendchat',
+    isChatInputCommand: () => true,
+    options: {
+      getString: (name) => name === 'message'
+        ? 'now playing $acgame with $acview!'
+        : (name === 'platform' ? 'twitch' : null),
+    },
+    deferred: false, replied: false,
+    deferReply: async () => {},
+    editReply: async () => {},
+  });
+  assert.strictEqual(sent[0][1], 'now playing Pixel Painting with 12!',
+    'the outgoing text has $fields resolved');
+  rf.unregisterField('$acgame');
+  rf.unregisterField('$acview');
+});
+
 run();

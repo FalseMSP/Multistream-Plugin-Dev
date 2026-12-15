@@ -69,14 +69,25 @@ config.register('onscreen-text', 'rotateSeconds', {
 const MAX_MESSAGES  = 50;   // sanity cap — a rotation list, not a chat log
 const MAX_TEXT_LEN  = 300;   // one line of onscreen text, not an essay
 const MAX_GROUP_LEN = 40;    // a group tag, not a paragraph
+const MAX_COND_LEN  = 200;   // a visibility rule, not a program
 
 // ── State ────────────────────────────────────────────────────────────────────
 
 /**
- * Stored shape (v2): { messages: Array<{ text, group?, hidden? }>, index: number }
+ * Stored shape (v2): { messages: Array<{ text, group?, hidden?, condition? }>, index: number }
  * `index` is the position in the SLOT sequence (see _buildSlots), not the
  * raw message list — the overlay walks slots, so that is the pointer that
  * must persist for restart-resume.
+ *
+ * Issue #55 — `condition` (optional): a visibility rule evaluated against
+ * live stream state on every payload build. Grammar (clauses AND together):
+ *   game = "VALORANT"      only while the live category is VALORANT
+ *   game != "VALORANT"     never while playing VALORANT (the issue example:
+ *                          "if game = VALORANT disable a certain message")
+ *   live = true | live = false
+ * Quoted or bare values; comparisons are case-insensitive; unknown fields /
+ * malformed clauses are ignored (treated as always-true); the raw rule string
+ * is kept verbatim in state and shown in the dashboard row.
  * @type {{ messages: object[], index: number }}
  */
 let _state = { messages: [], index: 0 };
@@ -88,6 +99,7 @@ function _entry(raw) {
   const e = { text: raw.text };
   if (typeof raw.group === 'string' && raw.group.trim()) e.group = raw.group.trim().slice(0, MAX_GROUP_LEN);
   if (raw.hidden === true) e.hidden = true;
+  if (typeof raw.condition === 'string' && raw.condition.trim()) e.condition = raw.condition.trim().slice(0, MAX_COND_LEN);
   return e;
 }
 
@@ -152,6 +164,51 @@ function _normalize() {
 //
 // `src` fields carry the source list index so mutations can locate the slot
 // holding a given entry (the overlay ignores them).
+//
+// Issue #55: "visible" now ALSO means "its condition passes right now" —
+// a slot whose every member fails (single) or all of whose members fail
+// (group) is left out of the sequence entirely, exactly like hidden
+// entries. The overlay therefore skips it without a flicker.
+
+/**
+ * Current stream state for condition evaluation (#55), read lazily so the
+ * module loads in plugin-order isolation (tests) without stream-info.
+ * @returns {{ game: string|null, live: boolean }}
+ */
+function _streamState() {
+  try {
+    const si = require('../../stream-info');
+    return { game: si.getActiveGame()?.name ?? null, live: !!si.isLive() };
+  } catch {
+    return { game: null, live: false };
+  }
+}
+
+/**
+ * Does this entry's condition pass against the current stream state?
+ * Entries without a condition always pass. See the state-shape doc above
+ * for the grammar; malformed clauses are ignored (never hide a message
+ * because its rule has a typo — that would be unreadable AND invisible).
+ * @param {{ condition?: string }} entry
+ * @param {{ game: string|null, live: boolean }} [state] current stream state
+ */
+function _conditionPasses(entry, state = _streamState()) {
+  const rule = entry?.condition;
+  if (typeof rule !== 'string' || !rule.trim()) return true;
+  for (const clause of rule.split(/\s+(?=(?:game|live)\b)/i)) {
+    const m = /^\s*(game|live)\s*(!?=|!=)\s*"?([^"]*?)"?\s*$/i.exec(clause);
+    if (!m) continue;                     // malformed clause — ignored
+    const field = m[1].toLowerCase();
+    const op    = m[2].includes('!') ? '!=' : '=';
+    const want  = m[3].trim().toLowerCase();
+    const have  = field === 'game'
+      ? String(state.game ?? '').toLowerCase()
+      : String(state.live);
+    const ok = op === '=' ? have === want : have !== want;
+    if (!ok) return false;
+  }
+  return true;
+}
 
 /**
  * Build the visible rotation sequence in list order. Returns slot objects:
@@ -163,6 +220,7 @@ function _buildSlots() {
   const byGroup = new Map();
   _state.messages.forEach((e, src) => {
     if (e.hidden) return;                        // hidden: not in rotation
+    if (!_conditionPasses(e)) return;             // condition fails: skipped this cycle (#55)
     if (!e.group) {
       slots.push({ kind: 'single', text: e.text, group: null, src });
     } else {
@@ -193,11 +251,16 @@ function _payload() {
   const slots  = _buildSlots();
   const visibleCount = _state.messages.filter(e => !e.hidden).length;
   const hiddenCount  = _state.messages.length - visibleCount;
+  const state = _streamState();
   return {
     messages: _state.messages.map(e => ({
       text:  e.text,
       group: e.group ?? null,
       hidden: !!e.hidden,
+      condition: e.condition ?? null,
+      // Per-row live verdict (#55): the dashboard shows "off right now" for
+      // entries whose condition currently fails.
+      conditionOk: _conditionPasses(e, state),
     })),
     slots,
     index:   _state.index,
@@ -205,6 +268,8 @@ function _payload() {
     count:   _state.messages.length,
     visibleCount,
     hiddenCount,
+    // Live stream state for the condition UI (what "game" currently means).
+    streamState: state,
     // Issue #44 — replacement-field support:
     //   resolved:        per-SLOT resolved text (overlay page consumes;
     //                   group slots carry member-aligned arrays)
@@ -299,6 +364,50 @@ function _removeMessage(i) {
   _clampIndex();
   _saveState();
   log.info(`[onscreen-text] Removed message ${idx + 1} ("${(removed[0]?.text ?? '').slice(0, 40)}")`);
+  _notify();
+  return { ok: true, count: _state.messages.length };
+}
+
+/**
+ * Issue #53 — "Allow easier editing of the onscreen text widget / can't
+ * currently modify existing text". Edit message i in place: text, group
+ * and condition (issue #55) can all change. Any of them left undefined
+ * (absent key) keeps its current value; pass null to CLEAR group or
+ * condition. The entry stays at its list position, its rotation slot and
+ * the current pointer are untouched.
+ */
+function _editMessage(i, fields = {}) {
+  const idx = parseInt(i, 10);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= _state.messages.length) {
+    return { ok: false, error: 'Invalid index' };
+  }
+  const entry = _state.messages[idx];
+
+  if ('text' in fields) {
+    const text = String(fields.text ?? '');
+    if (!text.trim()) return { ok: false, error: 'Message text required' };
+    entry.text = text.trim().slice(0, MAX_TEXT_LEN);
+  }
+  if ('group' in fields) {
+    const g = fields.group == null ? '' : String(fields.group).trim().slice(0, MAX_GROUP_LEN);
+    if (g) entry.group = g;
+    else delete entry.group;
+  }
+  if ('condition' in fields) {
+    const c = fields.condition == null ? '' : String(fields.condition).trim().slice(0, MAX_COND_LEN);
+    if (c) entry.condition = c;
+    else delete entry.condition;
+  }
+
+  // A group edit may break the contiguity invariant — repair it, then
+  // keep the saved pointer inside the (possibly re-shaped) slot list.
+  _normalize();
+  _clampIndex();
+  _saveState();
+  log.info(
+    `[onscreen-text] Edited message ${idx + 1}` +
+    `${'text' in fields ? ' (text)' : ''}${'group' in fields ? ' (group)' : ''}${'condition' in fields ? ' (condition)' : ''}`
+  );
   _notify();
   return { ok: true, count: _state.messages.length };
 }
@@ -555,6 +664,12 @@ dashboard.registerWidget('onscreen-text', {
         '.dnd-group{outline:2px dashed var(--accent);outline-offset:1px}' +
         '.os-hint{font-size:10px;color:var(--muted)}' +
         '.os-preview{font-size:10px;color:var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}' +
+        '.os-cond{font-size:10px;color:var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}' +
+        '.os-cond.off{color:#f59e0b}' +
+        '.os-edit{display:flex;flex-direction:column;gap:4px;padding:4px 6px;border:1px dashed var(--accent);border-radius:4px}' +
+        '.os-edit input{padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font-size:11px;font-family:var(--mono)}' +
+        '.os-edit .os-edit-btns{display:flex;gap:4px}' +
+        '.os-edit button{padding:3px 8px;border:none;border-radius:4px;cursor:pointer;font-size:11px;font-weight:600}' +
       '</style>' +
       '<div style="display:flex;flex-direction:column;gap:8px">' +
         '<div style="font-size:11px;color:var(--muted)">Rotating every ' +
@@ -571,12 +686,24 @@ dashboard.registerWidget('onscreen-text', {
       var prevHtml = (prev && prev !== m.text)
         ? '<div class="os-preview" title="what the overlay shows right now">↳ ' + esc(prev) + '</div>'
         : '';
+      // Issue #55 — condition chip: the raw rule + its live verdict. Rules
+      // that currently fail read amber ("off right now") so the operator
+      // can tell a hidden message from a gated one at a glance.
+      var condHtml = m.condition
+        ? '<div class="os-cond' + (m.conditionOk === false ? ' off' : '') + '" title="' +
+            (m.conditionOk === false
+              ? 'condition currently fails — not in the rotation'
+              : 'condition passes — in the rotation') +
+            '">⏱ ' + esc(m.condition) + (m.conditionOk === false ? ' (off right now)' : '') + '</div>'
+        : '';
       return '<div class="os-row" draggable="true" data-row="' + i + '" style="' + (hid ? 'opacity:.45;' : '') + '">' +
           '<span class="os-num">' + String(i + 1) + '</span>' +
           '<span class="os-text" style="flex-direction:column;align-items:flex-start;gap:2px' + (hid ? ';text-decoration:line-through;' : '') + '">' +
             '<span style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(m.text) + '</span>' +
             prevHtml +
+            condHtml +
           '</span>' +
+          '<button class="os-btn" data-edit="' + i + '" title="Edit text / group / condition">✎</button>' +
           '<button class="os-btn" data-hide="' + i + '" title="' + (hid ? 'Unhide' : 'Hide') + '">' + (hid ? '👁' : '🚫') + '</button>' +
           '<button class="os-btn os-x" data-remove="' + i + '" title="Remove">✕</button>' +
         '</div>';
@@ -616,7 +743,7 @@ dashboard.registerWidget('onscreen-text', {
           'style="width:90px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font-size:12px">' +
         '<button id="onscreen-text-add-btn" style="padding:6px 10px;border:none;border-radius:4px;background:var(--accent);color:var(--bg);cursor:pointer;font-size:12px;font-weight:600">Add</button>' +
       '</div>' +
-      '<div class="os-hint">Drag a row ONTO another to group them · top/bottom edge to place as a single (edge inside a group reorders within it) · drag a group header (⠿) to move the whole block · double-click a group name to rename · type <b>$</b> in the message box for live replacement fields ($viewcount, $game, …).</div>' +
+      '<div class="os-hint">Drag a row ONTO another to group them · top/bottom edge to place as a single (edge inside a group reorders within it) · drag a group header (⠿) to move the whole block · ✎ edits text / group / condition · double-click a group name to rename · conditions (#55) e.g. <b>game != "VALORANT"</b> or <b>live = true</b> · type <b>$</b> for live replacement fields ($viewcount, $game, …).</div>' +
       '</div>';
 
     el.innerHTML = html;
@@ -726,6 +853,71 @@ dashboard.registerWidget('onscreen-text', {
       });
     });
 
+    // ── Row edit (issue #53 — "can't currently modify existing text") ────
+    // ✎ swaps the row for an inline editor: text (required), group and
+    // condition (#55) fields; Enter/✓ saves, Escape/✕ cancels. The row
+    // keeps its place in the list — only the edited fields change.
+    function startEdit(i) {
+      var row = rowEl(i);
+      if (!row || row.getAttribute('data-editing') === '1') return;
+      var m = list[i] || {};
+      row.setAttribute('data-editing', '1');
+      row.draggable = false;                     // typing shouldn't start a drag
+      var inner = row.querySelector('.os-text');
+      if (!inner) { row.removeAttribute('data-editing'); return; }
+      var box = document.createElement('div');
+      box.className = 'os-edit';
+      box.style.flex = '1';
+      box.innerHTML =
+        '<input type="text" maxlength="300" data-f="text" value="' + esc(m.text) + '" placeholder="Message text (type $ for fields)">' +
+        '<input type="text" maxlength="40" data-f="group" value="' + esc(m.group || '') + '" placeholder="Group (blank = ungrouped)">' +
+        '<input type="text" maxlength="200" data-f="condition" value="' + esc(m.condition || '') + '" placeholder="Condition, e.g. game != &quot;VALORANT&quot;">' +
+        '<div class="os-edit-btns">' +
+          '<button data-save style="background:var(--accent);color:var(--bg)">✓ Save</button>' +
+          '<button data-cancel style="background:var(--surface2);color:var(--muted);border:1px solid var(--border)">✕ Cancel</button>' +
+        '</div>';
+      var old = inner.innerHTML;
+      inner.style.display = 'none';
+      row.insertBefore(box, inner);
+      var txt = box.querySelector('[data-f="text"]');
+      txt.focus();
+      txt.setSelectionRange(txt.value.length, txt.value.length);
+
+      function done(commit) {
+        if (!box.parentNode) return;              // already finished
+        var fields = {};
+        if (commit) {
+          fields.text      = box.querySelector('[data-f="text"]').value;
+          fields.group     = box.querySelector('[data-f="group"]').value || null;
+          fields.condition = box.querySelector('[data-f="condition"]').value || null;
+        }
+        box.remove();
+        inner.style.display = '';
+        row.removeAttribute('data-editing');
+        row.draggable = true;
+        if (commit) {
+          action('edit', { index: i, fields: fields }).then(function (res) {
+            if (res && !res.ok) { window.alert(res.error || 'Edit failed'); inner.innerHTML = old; }
+          }).catch(function () { inner.innerHTML = old; });
+        }
+      }
+      box.addEventListener('keydown', function (e) {
+        e.stopPropagation();
+        if (e.key === 'Enter') done(true);
+        else if (e.key === 'Escape') done(false);
+      });
+      box.querySelector('[data-save]').addEventListener('click', function () { done(true); });
+      box.querySelector('[data-cancel]').addEventListener('click', function () { done(false); });
+    }
+    el.querySelectorAll('[data-edit]').forEach(function (b) {
+      if (b.__wired) return;
+      b.__wired = true;
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        startEdit(parseInt(b.getAttribute('data-edit'), 10));
+      });
+    });
+
     // ── Group rename (✎ button or double-click the name) ─────────────────
     function startRename(g) {
       var heads = el.querySelectorAll('.os-head');
@@ -832,6 +1024,11 @@ dashboard.registerAction('onscreen-text-remove', async (body) => {
   catch (err) { return { ok: false, error: err.message }; }
 });
 
+dashboard.registerAction('onscreen-text-edit', async (body) => {
+  try { return _editMessage(body && body.index, body && body.fields); }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+
 dashboard.registerAction('onscreen-text-reorder', async (body) => {
   try { return _reorder(body && body.from, body && body.to, body && body.mode); }
   catch (err) { return { ok: false, error: err.message }; }
@@ -898,6 +1095,14 @@ overlay.registerOverlayPage('/onscreen-text', {
 function _init() {
   _loadState();
   _notify();
+  // Issue #55 — conditions reference live stream state ("game"), so every
+  // stream event (live/offline/game-change/update) must re-evaluate the
+  // slot list and push it: a message gated on `game != "VALORANT"`
+  // disappears/appears at the moment the category actually changes, not
+  // on the next manual edit.
+  try {
+    require('../../stream-info').onStreamEvent(() => _notify());
+  } catch { /* stream-info unavailable in isolated plugin tests */ }
   log.info(
     `[onscreen-text] Loaded ${_state.messages.length} message(s), slot ${_state.index + 1} ` +
     `— rotating every ${ROTATE_MS() / 1000}s (obs: http://127.0.0.1:2999/onscreen-text)`
@@ -916,6 +1121,7 @@ module.exports = {
   // Test-only hooks (not part of the plugin contract).
   _addMessage,
   _removeMessage,
+  _editMessage,
   _reorder,
   _reorderGroup,
   _renameGroup,
