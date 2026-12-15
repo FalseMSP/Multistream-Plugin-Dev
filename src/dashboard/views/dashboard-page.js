@@ -70,9 +70,16 @@ function buildDashboardPage() {
 
   // Issue #42 — every standalone OBS browser-source page declared via
   // overlay.registerOverlayPage(). Built at page-render time; the tab also
-  // re-fetches nothing (pages are static metadata that only changes on
+  // re-fetches nothing (pages are static metadata that changes on
   // plugin reload/restart, which reloads this page too).
   const overlayPagesMeta = require('../../overlay-server').listOverlayPages();
+
+  // Replacement fields (issue #44 follow-up): the full $field registry goes
+  // into the page so the GLOBAL $-autocomplete (every text field) can offer
+  // exactly what the server resolves. listFields() is read at page build —
+  // plugins register their fields at module load, which happens before the
+  // first GET /dashboard.
+  const replacementFieldList = require('../../replacement-fields').listFields();
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -657,6 +664,28 @@ function buildDashboardPage() {
   .cmd-ac-item:hover, .cmd-ac-item.active { background: var(--accent-lo); color: var(--text); }
   .cmd-ac-name  { color: var(--accent); font-weight: 700; white-space: nowrap; }
   .cmd-ac-desc  { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* ── Global $field autocomplete (issue #44 follow-up) — works in EVERY
+     text field on the page. One fixed-position popup, driven by document-
+     level listeners, so dynamically-rendered widget inputs are covered too. */
+  .rf-ac {
+    position: fixed; z-index: 10800;
+    background: var(--surface2); border: 1px solid var(--accent);
+    border-radius: 4px; display: none; max-height: 240px; overflow-y: auto;
+    box-shadow: 0 6px 28px rgba(0,0,0,0.5); min-width: 280px;
+    font-family: var(--mono);
+  }
+  .rf-ac.open { display: block; }
+  .rf-ac-item {
+    padding: 5px 10px; cursor: pointer; font-size: 11px;
+    display: flex; align-items: baseline; gap: 8px;
+    border-bottom: 1px solid var(--border); color: var(--text);
+  }
+  .rf-ac-item:last-child { border-bottom: none; }
+  .rf-ac-item:hover, .rf-ac-item.active { background: var(--accent); color: #fff; }
+  .rf-ac-item .rf-ac-name { color: var(--accent); font-weight: 700; white-space: nowrap; }
+  .rf-ac-item:hover .rf-ac-name, .rf-ac-item.active .rf-ac-name { color: #fff; }
+  .rf-ac-item .rf-ac-desc { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .rf-ac-item:hover .rf-ac-desc, .rf-ac-item.active .rf-ac-desc { color: rgba(255,255,255,0.75); }
   /* ── Chatter autocomplete (issue #43) — dropdown under user-like option
      inputs; same look as the command dropdown. */
   .chatter-ac {
@@ -1129,6 +1158,10 @@ function buildDashboardPage() {
 <!-- Autocomplete portal (top-level to avoid clipping) -->
 <div class="cmd-autocomplete" id="cmd-autocomplete"></div>
 
+<!-- Global $field autocomplete portal (issue #44 follow-up) — shared by
+     EVERY text field; one popup, document-level delegation. -->
+<div class="rf-ac" id="rf-ac"></div>
+
 <!-- Command catalog overlay (issue #38: no more pure memorization) -->
 <div class="cmd-catalog" id="cmd-catalog">
   <div class="cmd-catalog-card">
@@ -1157,6 +1190,9 @@ function buildDashboardPage() {
   const CHAT_COMMANDS = ${_safeJsonLiteral(chatCommandsMeta)};
   // Issue #42 — every declared standalone OBS page (registerOverlayPage()).
   const OVERLAY_PAGES = ${_safeJsonLiteral(overlayPagesMeta)};
+  // Replacement fields (issue #44 follow-up) — the $-autocomplete list for
+  // EVERY text field on the page. Consumed by the global acInit() below.
+  const REPLACEMENT_FIELDS = ${_safeJsonLiteral(replacementFieldList)};
 
   // Compile render functions
   const renderers = {};
@@ -3124,6 +3160,170 @@ ${collisionBrowserJs()}
     if (acVisible) return;
     if (modOverlay.classList.contains('open')) closeModModal();
   });
+
+  // ── Global $field autocomplete (issue #44 follow-up) ─────────────────────
+  //
+  // Typing "$" in ANY text field on the page (input[type=text|search|url|
+  // email|password|number] or textarea — static dashboard markup, widget-
+  // rendered inputs, dynamically created ones) pops a suggestion list of
+  // every registered replacement field; what follows the "$" filters by
+  // prefix. Arrow keys navigate, Enter/Tab complete, Escape closes, click
+  // picks. Completion inserts the full "$name " at the caret.
+  //
+  // Architecture: ONE fixed-position popup + document-level listeners.
+  //   • 'input' events bubble  → one 'input' listener on document sees
+  //     every keystroke in every field, present or future (no per-field
+  //     wiring, no __wired flags, nothing for widgets to break).
+  //   • Widget handlers (e.g. onscreen-text's) call stopPropagation() on
+  //     keydown, which would shield a bubble-phase listener — so the
+  //     keydown handler runs on the CAPTURE phase at document level and
+  //     always sees the key first.
+  //   • 'focusin' (bubbles, unlike focus) re-renders on field switches.
+  const rfAc     = document.getElementById('rf-ac');
+  let rfItems    = [];    // currently listed fields
+  let rfIndex    = -1;     // highlighted row
+  let rfTarget   = null;   // the field the "$" was typed in
+
+  function rfEsc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  /** Is this a text-entry field the autocomplete should serve? */
+  function rfEligible(el) {
+    if (!el || el.disabled || el.readOnly) return false;
+    if (el.isContentEditable) return true;
+    const t = (el.tagName === 'INPUT') ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+    return t === 'text' || t === 'search' || t === 'url' || t === 'email'
+        || t === 'password' || t === 'number' || el.tagName === 'TEXTAREA';
+  }
+
+  /** Caret→segment in the CURRENT field, or null when not in a "$…". */
+  function rfSegment(el) {
+    if (el.isContentEditable) {
+      // best-effort for rich fields: expand from the anchor text node back
+      // to the last "$" before the caret.
+      const txt = el.textContent ?? '';
+      const anchor = window.getSelection()?.anchorNode;
+      const at = anchor?.nodeType === 3 ? anchor.textContent : txt;
+      const m = /\\$([A-Za-z0-9_]*)$/.exec(at ?? '');
+      return m ? { start: at.length - m[0].length, word: m[1] } : null;
+    }
+    const v = el.value ?? '';
+    const pos = el.selectionStart ?? v.length;
+    const m = /\\$([A-Za-z0-9_]*)$/.exec(v.slice(0, pos));
+    return m ? { start: pos - m[0].length, word: m[1] } : null;
+  }
+
+  function rfClose() {
+    rfAc.classList.remove('open');
+    rfAc.innerHTML = '';
+    rfItems = []; rfIndex = -1; rfTarget = null;
+  }
+
+  function rfRender() {
+    const el = rfTarget;
+    if (!el) { rfClose(); return; }
+    const seg = rfSegment(el);
+    if (!seg) { rfClose(); return; }
+    const q = seg.word.toLowerCase();
+    rfItems = REPLACEMENT_FIELDS.filter(
+      f => f.name.slice(1).toLowerCase().startsWith(q));
+    if (!rfItems.length) { rfClose(); return; }
+
+    rfAc.innerHTML = rfItems.map((f, i) =>
+      '<div class="rf-ac-item' + (i === rfIndex ? ' active' : '') + '" data-i="' + i + '">' +
+        '<span class="rf-ac-name">' + rfEsc(f.name) + '</span>' +
+        '<span class="rf-ac-desc">' + rfEsc(f.description || '') + '</span>' +
+      '</div>').join('');
+
+    // Anchor to the caret: a fixed popup near the field, flipped above when
+    // there is more room there (same positioning idea as the command list).
+    const rect = el.getBoundingClientRect();
+    rfAc.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 300)) + 'px';
+    rfAc.style.minWidth = Math.min(Math.max(rect.width, 280), window.innerWidth - 16) + 'px';
+    rfAc.style.top = '';
+    rfAc.style.bottom = '';
+    const h = Math.min(240, rfItems.length * 26 + 8);
+    if (rect.top - h > 8) {
+      rfAc.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
+    } else {
+      rfAc.style.top = (rect.bottom + 4) + 'px';
+    }
+    rfAc.classList.add('open');
+  }
+
+  function rfPick(i) {
+    const f = rfItems[i];
+    const el = rfTarget;
+    if (!f || !el) { rfClose(); return; }
+    if (el.isContentEditable) {
+      // Replace the "$…" run in the anchor text node with the full name.
+      const sel = window.getSelection();
+      const node = sel?.anchorNode;
+      if (node?.nodeType === 3) {
+        const at = node.textContent;
+        const m = /\\$([A-Za-z0-9_]*)$/.exec(at);
+        if (m) node.textContent = at.slice(0, at.length - m[0].length) + f.name + ' ';
+      }
+      rfClose();
+      return;
+    }
+    const v   = el.value;
+    const pos = el.selectionStart;
+    const seg = rfSegment(el);
+    if (!seg) { rfClose(); return; }
+    el.value = v.slice(0, seg.start) + f.name + ' ' + v.slice(pos);
+    const np = seg.start + f.name.length + 1;
+    el.setSelectionRange(np, np);
+    el.focus();
+    rfClose();
+    el.dispatchEvent(new Event('input', { bubbles: true })); // let widgets react
+  }
+
+  // 'input' bubbles → one listener covers every field, including ones
+  // rendered later by widgets (no wiring needed at render time).
+  document.addEventListener('input', (e) => {
+    if (!rfEligible(e.target)) return;
+    rfTarget = e.target;
+    rfRender();
+  });
+
+  // Focus switches re-evaluate the popup for the newly focused field.
+  document.addEventListener('focusin', (e) => {
+    if (!rfEligible(e.target)) { if (rfTarget) rfClose(); return; }
+    rfTarget = e.target;
+    rfRender();
+  });
+
+  // Capture phase at document level: runs BEFORE widget keydown handlers
+  // that stopPropagation(), so navigation keys always reach the popup.
+  document.addEventListener('keydown', (e) => {
+    if (!rfItems.length) {
+      if (e.key === 'Escape' && rfAc.classList.contains('open')) rfClose();
+      return;
+    }
+    if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); rfIndex = Math.min(rfIndex + 1, rfItems.length - 1); rfRender(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); rfIndex = Math.max(rfIndex - 1, 0); rfRender(); }
+    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); rfPick(rfIndex >= 0 ? rfIndex : 0); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); rfClose(); }
+  }, true);
+
+  // Click a suggestion → complete (mousedown so the field never blurs).
+  rfAc.addEventListener('mousedown', (e) => {
+    const item = e.target.closest('.rf-ac-item');
+    if (!item) return;
+    e.preventDefault();
+    rfPick(Number(item.getAttribute('data-i')));
+  });
+
+  // Clicking anywhere else closes the popup.
+  document.addEventListener('mousedown', (e) => {
+    if (rfAc.classList.contains('open') && !rfAc.contains(e.target)) rfClose();
+  });
+
+  // Window resize/scroll would leave the popup anchored to stale coords.
+  window.addEventListener('resize', rfClose);
 
   // ── SSE ──────────────────────────────────────────────────────────────────
 

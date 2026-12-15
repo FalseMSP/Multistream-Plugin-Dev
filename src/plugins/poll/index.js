@@ -250,6 +250,12 @@ function _pushOverlay() {
 // ── Start / end logic ─────────────────────────────────────────────────────
 
 async function _startPoll({ title, options, durationSec, type, platforms }) {
+  // Issue #44 follow-up: $replacement fields in the question/options resolve
+  // live AT START — Twitch API, YouTube chat and the overlay all receive the
+  // expanded text. The raw text stays in the widget for editing.
+  const rf = require('../../replacement-fields');
+  title   = rf.applyFields(String(title ?? ''));
+  options = (options ?? []).map(o => rf.applyFields(String(o ?? '')));
   _active = {
     type,
     title,
@@ -533,12 +539,16 @@ async function handleInteraction(interaction) {
 
     const errors = await _startPoll({ title, options, durationSec, type, platforms });
 
-    const optionList = options.map((o, i) => `${i + 1}. ${o}`).join('\n');
+    // Issue #44 follow-up: the reply echoes the EXPANDED question/options
+    // (_startPoll resolved the $fields), so the mod sees exactly what chat
+    // and the overlay got — not the raw $field text.
+    const shown = _active;
+    const optionList = (shown?.options ?? options).map((o, i) => `${i + 1}. ${o}`).join('\n');
     const errBlock   = errors.length ? `\n\n⚠️ Errors:\n${errors.join('\n')}` : '';
 
     return interaction.editReply(
       `✅ **${type === 'prediction' ? 'Prediction' : 'Poll'} started** on ${platforms.join(' + ')}\n` +
-      `**${title}**\n${optionList}\n` +
+      `**${shown?.title ?? title}**\n${optionList}\n` +
       `Duration: ${durationSec}s${errBlock}`
     );
   }

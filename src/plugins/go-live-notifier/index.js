@@ -31,6 +31,9 @@
  */
 
 const log = require('../../logger');
+// Issue #44 follow-up — the go-live ping template supports $replacement
+// fields ($viewcount, $game, $recentSub, …) resolved live at ping time.
+const replacementFields = require('../../replacement-fields');
 
 const WEBHOOK_URL       = process.env.DISCORD_GOLIVE_WEBHOOK_URL  ?? '';
 const ROLE_ID            = process.env.DISCORD_STREAM_PING_ROLE_ID ?? '';
@@ -83,7 +86,10 @@ async function _announceGoLive() {
   const webhook = _getWebhookClient();
   if (!webhook) return;
 
-  const content = _messageTemplate
+  // Issue #44 follow-up: $fields resolve live (the template is editable in
+  // the Plugin Map, and the global $-autocomplete suggests them there too).
+  // {role}/{url} stay as legacy placeholders for backwards compatibility.
+  const content = replacementFields.applyFields(_messageTemplate)
     .replace('{role}', ROLE_ID)
     .replace('{url}', _twitchChannelUrl ?? '');
 

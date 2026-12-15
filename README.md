@@ -251,13 +251,25 @@ to the browser via `GET /dashboard/chatters?q=`.
 
 `$viewcount`, `$subs`, `$game`, `$recentDono` and `$recentSub` resolve
 live wherever the bot prints text: canned `!command` responses (prefix and
-regex both) and onscreen-text rotation messages. Fields are resolved at
-display/reply time, never stored expanded, and the onscreen-text Add box
-autocompletes them as you type `$`. **Plugins can register their own** via
+regex both), onscreen-text rotation messages, the go-live Discord ping
+template, poll/prediction questions + options, and stream titles pushed to
+Twitch/YouTube. Fields are resolved at display/reply time, never stored
+expanded. **Plugins can register their own** via
 `replacementFields.registerField('$myfield', () => value)` — see
 `src/replacement-fields.js` (also the `$recentDono`/`$recentSub` data
 feed: `noteDonation`/`noteSub`, wired from the queue's donation stream in
 `index.js`).
+
+**Follow-up — `$` autocompletes in EVERY text field.** Typing `$` anywhere
+in the dashboard (the command box, onscreen-text Add box, stream-title
+fields, any input or textarea a widget renders, even ones created after
+page load) pops a suggestion list of every registered field with its
+description; what you type after the `$` filters by prefix, arrows +
+Enter/Tab complete the full `$name ` at the caret, and clicking works too.
+One document-level engine serves all fields (no per-field wiring), it
+wins key priority even over widget handlers that stop key events, and the
+suggestions always match what the server actually resolves — same registry
+both sides.
 
 ### Quieter Discord channel renames (issue #45)
 
@@ -280,5 +292,21 @@ reads vivid on stream instead of the old muted pastel gradient. Follow-up:
 no `·` separators between names — the members stack as one **compact block**
 (tight gap, smaller font, tight leading), so a long sub list stays a single
 tidy column on the overlay.
+
+**Follow-up — the loop no longer jumps.** Two fixes make the wrap invisible.
+(1) *Seam math*: the two duplicated copies are wrapped in `.copy` elements
+that carry the row gap AND an identical trailing pad, while the animated
+strip itself carries no padding or gap — so `translateY(-50%)` moves by
+exactly one copy's height and the wrap position is pixel-identical to the
+start (previously the strip's own padding made the wrap overshoot by
+~0.8vh with a visible blank pause). (2) *No more periodic restarts*: the
+overlay's re-render guard used to hash `updatedAt` into its signature, so
+the 30 s safety-net re-push (always a fresh `Date.now()`) rebuilt the strip
+and restarted the CSS animation from the top — a mid-scroll jump even with
+an unchanged member list. The signature is now the member list alone, and
+across genuine membership changes the wheel reads its live `translateY`
+from the computed transform matrix and starts the new strip at the same
+visual position (the loop is periodic with one copy height), so names on
+screen stay put when someone subs mid-scroll.
 
 

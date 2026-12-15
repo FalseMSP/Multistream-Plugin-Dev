@@ -206,16 +206,16 @@ function _payload() {
     visibleCount,
     hiddenCount,
     // Issue #44 — replacement-field support:
-    //   fields:          the full registry (name + description) so the
-    //                    dashboard's Add input can autocomplete $fields
     //   resolved:        per-SLOT resolved text (overlay page consumes;
-    //                    group slots carry member-aligned arrays)
+    //                   group slots carry member-aligned arrays)
     //   resolvedPreview: per-LIST-INDEX resolved text (dashboard rows use;
-    //                    index-aligned with `messages`, hidden included so
-    //                    unhiding shows the right preview)
+    //                   index-aligned with `messages`, hidden included so
+    //                   unhiding shows the right preview)
+    // (The `fields` registry list moved out of this payload: the global
+    // dashboard autocomplete embeds it page-wide now, so the widget no
+    // longer needs its own copy.)
     // The raw text stays authoritative in messages/slots; editing,
     // grouping and persistence all keep the $fields unexpanded.
-    fields:   replacementFields.listFields(),
     resolved: (function () {
       const out = [];
       for (const s of slots) {
@@ -555,9 +555,6 @@ dashboard.registerWidget('onscreen-text', {
         '.dnd-group{outline:2px dashed var(--accent);outline-offset:1px}' +
         '.os-hint{font-size:10px;color:var(--muted)}' +
         '.os-preview{font-size:10px;color:var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}' +
-        '.os-fieldac{position:absolute;z-index:50;background:var(--bg);border:1px solid var(--accent);border-radius:4px;max-height:140px;overflow-y:auto;font-family:var(--mono);font-size:10px;box-shadow:0 4px 14px rgba(0,0,0,0.5)}' +
-        '.os-fieldac div{padding:3px 8px;cursor:pointer;white-space:nowrap}' +
-        '.os-fieldac div:hover,.os-fieldac div.active{background:var(--accent);color:#fff}' +
       '</style>' +
       '<div style="display:flex;flex-direction:column;gap:8px">' +
         '<div style="font-size:11px;color:var(--muted)">Rotating every ' +
@@ -618,7 +615,6 @@ dashboard.registerWidget('onscreen-text', {
         '<input id="onscreen-text-group-input" type="text" maxlength="40" placeholder="Group (optional)" ' +
           'style="width:90px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--fg);font-size:12px">' +
         '<button id="onscreen-text-add-btn" style="padding:6px 10px;border:none;border-radius:4px;background:var(--accent);color:var(--bg);cursor:pointer;font-size:12px;font-weight:600">Add</button>' +
-        '<div class="os-fieldac" style="display:none;left:0;top:100%"></div>' +
       '</div>' +
       '<div class="os-hint">Drag a row ONTO another to group them · top/bottom edge to place as a single (edge inside a group reorders within it) · drag a group header (⠿) to move the whole block · double-click a group name to rename · type <b>$</b> in the message box for live replacement fields ($viewcount, $game, …).</div>' +
       '</div>';
@@ -819,79 +815,10 @@ dashboard.registerWidget('onscreen-text', {
       });
     }
 
-    // ── Issue #44: $field autocomplete in the Add input ──────────────────
-    // Typing "$" pops a suggestion list of every registered replacement
-    // field (name + description) filtered by what follows the $; clicking
-    // or Tab/Enter completes the field at the caret. The list lives in
-    // data.fields (listFields() — same source the server resolves with).
-    var fields = (data.fields || []);
-    var facEl  = el.querySelector('.os-fieldac');
-    var facIdx = -1;
-    var facItems = [];
-
-    function facMatches() {
-      var v   = input ? input.value : '';
-      var pos = input ? input.selectionStart : 0;
-      var seg = v.slice(0, pos);
-      var m   = /\$([A-Za-z0-9_]*)$/.exec(seg);
-      if (!m) return [];
-      var q = m[1].toLowerCase();
-      return fields.filter(function (f) {
-        return f.name.slice(1).toLowerCase().indexOf(q) === 0;
-      });
-    }
-
-    function facClose() {
-      if (facEl) facEl.innerHTML = '';
-      facIdx = -1; facItems = [];
-    }
-
-    function facRender() {
-      if (!facEl) return;
-      facItems = facMatches();
-      if (!facItems.length) { facClose(); return; }
-      facIdx = -1;
-      facEl.innerHTML = facItems.map(function (f, i) {
-        return '<div data-f="' + esc(f.name) + '" title="' + esc(f.description) + '">' +
-          esc(f.name) + (f.description ? ' — ' + esc(f.description.slice(0, 30)) : '') + '</div>';
-      }).join('');
-      facEl.querySelectorAll('[data-f]').forEach(function (d, i) {
-        d.addEventListener('mousedown', function (ev) { ev.preventDefault(); facPick(i); });
-      });
-    }
-
-    function facPick(i) {
-      var f = facItems[i];
-      if (!f || !input) { facClose(); return; }
-      var v   = input.value;
-      var pos = input.selectionStart;
-      var seg = v.slice(0, pos);
-      var start = seg.lastIndexOf('$');
-      if (start === -1) { facClose(); return; }
-      input.value = v.slice(0, start) + f.name + ' ' + v.slice(pos);
-      var np = start + f.name.length + 1;
-      input.setSelectionRange(np, np);
-      facClose();
-      input.focus();
-    }
-
-    if (input && !input.__facWired) {
-      input.__facWired = true;
-      input.addEventListener('input', facRender);
-      input.addEventListener('keyup', function (e) {
-        if (e.key === 'Escape') facClose();
-        else facRender();
-      });
-      input.addEventListener('keydown', function (e) {
-        if (!facItems.length) return;
-        e.stopPropagation();
-        if (e.key === 'ArrowDown') { e.preventDefault(); facIdx = Math.min(facIdx + 1, facItems.length - 1); facRender(); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); facIdx = Math.max(facIdx - 1, 0); facRender(); }
-        else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); facPick(facIdx >= 0 ? facIdx : 0); }
-        else if (e.key === 'Escape') { facClose(); }
-      });
-      input.addEventListener('blur', function () { setTimeout(facClose, 150); });
-    }
+    // Issue #44 follow-up: the $field autocomplete no longer lives here —
+    // the dashboard now runs ONE global delegated autocomplete that serves
+    // every text field on the page (including this Add input), sourced from
+    // the same replacement-fields registry the server resolves with.
   }).toString(),
 });
 

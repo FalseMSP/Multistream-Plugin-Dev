@@ -26,11 +26,27 @@
 
   /* ── The wheel (issue #46: scrolls TOP-DOWN) ─────────────────────────────
      A vertical scrolling wheel: the full list slides downward through the
-     overlay in a seamless loop. The strip content is duplicated once so
-     the keyframe can translate -50% of one full copy for a wrap with no
-     visible jump. Width fills OBS browser-source frames of any size; the
+     overlay in a seamless loop. TWO copies of the list live in the strip;
+     the keyframe translates down by EXACTLY one copy's height, so the seam
+     is invisible. Width fills OBS browser-source frames of any size; the
      font scales with vh so names stay legible at typical 400×600 strip
-     sizes and readable at 1920×1080. */
+     sizes and readable at 1920×1080.
+
+     Follow-up ("clear jump when it loops") — the loop wraps at exactly one
+     copy height only if HALF the strip equals one copy. That is guaranteed
+     by construction here:
+       • the STRIP carries no padding/gap of its own (padding on it would
+         sit inside the translate distance but outside the copies → the
+         wrap would overshoot by half the padding and read as a jump);
+       • each COPY is a flex column with `gap` BETWEEN members plus
+         `padding-bottom: gap` — the copy's height therefore ends with
+         exactly the same clearance that separates members, so what
+         follows a copy (the next copy's first name) is one uniform gap
+         away, identical to the intra-list rhythm;
+       • the two copies are the strip's ONLY children (no stray whitespace
+         text nodes: both are injected via innerHTML in one string),
+         so strip height is exactly copy × 2 and translateY(-50%) moves
+         by precisely one copy. */
 
   .wheel {
     height: 100%;
@@ -43,23 +59,27 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.45vh;              /* compact list (follow-up): names stack tight */
-    padding: 1vh 0;
+    width: 100%;
     will-change: transform;
     animation: wheel-scroll linear infinite;
     animation-duration: var(--wheel-duration, 40s);
   }
 
-  /* Seamless loop: two copies of the list, translate by exactly one copy.
-     Positive Y = downward motion, so the list ENTERS from the top and
-     exits at the bottom — the requested top-down scroll. */
+  /* Positive Y = downward motion, so the list ENTERS from the top and
+     exits at the bottom — the requested top-down scroll. -50% of the
+     strip == one copy exactly (see the note above). */
   @keyframes wheel-scroll {
     from { transform: translateY(-50%); }
     to   { transform: translateY(0); }
   }
 
-  /* A short strip would fly past too fast; an empty one shouldn't move at
-     all — duration is computed in JS from the member count (min 12s). */
+  .copy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.45vh;              /* compact list (follow-up): names stack tight */
+    padding: 0 0 0.45vh 0;    /* trailing gap == inner gap → seam rhythm uniform */
+  }
 
   .member {
     display: block;
@@ -166,25 +186,69 @@
 
   function render(payload) {
     if (!payload || !Array.isArray(payload.members)) return;
-    // Skip no-op re-renders (the 30 s safety-net re-push sends identical data).
-    const sig = JSON.stringify(payload.members) + ':' + payload.updatedAt;
+    // Skip no-op re-renders. The signature is the MEMBER LIST ONLY — the
+    // 30 s safety-net re-push stamps a fresh updatedAt every time, so
+    // including it (the old bug) made this guard useless: the strip was
+    // rebuilt + the CSS animation RESTARTED from the top every 30 s, which
+    // read as the wheel jumping mid-scroll. updatedAt is display-only.
+    const sig = JSON.stringify(payload.members);
     if (sig === lastPayload) return;
-    lastPayload = sig;
+
+    // Carry the visual POSITION across a real membership change: the wheel
+    // keeps scrolling from exactly where it was instead of snapping. The
+    // old strip's live translateY is read from its computed matrix; the new
+    // strip then starts at the visually-identical point — translateY is
+    // periodic with period one-copy-height (the seam math above), so
+    // p = (1 + 2y/H) mod 1 always has an in-range equivalent. Position-carry
+    // (not phase-fraction-carry) means the rows on screen at the swap stay
+    // pixel-identical when the change appends a member; only the content
+    // itself (the new name) differs. getComputedStyle works even without
+    // the Web Animations API, so very old OBS builds carry too.
+    let yOld = null;
+    const prevStrip = wheel.querySelector('.strip');
+    if (prevStrip) {
+      try {
+        const tr = getComputedStyle(prevStrip).transform;
+        if (tr && tr !== 'none') {
+          const y = parseFloat(tr.split(/[()]/)[1].split(',').pop());
+          if (Number.isFinite(y)) yOld = y;
+        } else {
+          yOld = 0; // identity / pre-start — the top of the range
+        }
+      } catch { /* unreadable matrix — restart cleanly from the top */ }
+    }
 
     if (!payload.members.length) {
       wheel.innerHTML = '<div class="empty">no active subs yet — the wheel starts with the first sub/member</div>';
+      lastPayload = sig;
       return;
     }
 
-    // Duplicate the strip so the -50%→0 keyframe wraps seamlessly. No
-    // separator between the copies either — the second copy's first name
-    // follows the first copy's last name with the same tight gap.
+    // Two copies of the list, each wrapped in .copy (the rhythm carriers —
+    // intra-list gap and trailing clearance live ON the copy so strip
+    // height is exactly copy × 2; see the seam note in the CSS).
     const one = renderMembers(payload.members);
     // Duration scales with list length: ~1.6s per member (compact rows pass
     // quicker), clamped 12–240s.
     const dur = Math.min(240, Math.max(12, payload.members.length * 1.6));
     wheel.innerHTML =
-      `<div class="strip" style="--wheel-duration:${dur}s">${one}${one}</div>`;
+      `<div class="strip" style="--wheel-duration:${dur}s">` +
+      `<div class="copy">${one}</div><div class="copy">${one}</div>` +
+      `</div>`;
+
+    // Position-carry: solve y(p) = H/2·(p−1) for p at the old translateY,
+    // reduced mod 1 (the loop is periodic with one copy height). Measured
+    // and applied synchronously before the first painted frame, so there is
+    // no flash at the wrong position. translateY never changes the strip's
+    // HEIGHT, so the measurement is valid even if the fresh animation has
+    // already interpolated its first transform.
+    const strip = wheel.querySelector('.strip');
+    const H = strip.getBoundingClientRect().height;
+    if (yOld !== null && H > 0) {
+      const p = ((1 + (2 * yOld) / H) % 1 + 1) % 1;
+      strip.style.animationDelay = (-(p * dur)).toFixed(4) + 's';
+    }
+    lastPayload = sig;
   }
 
   // ── SSE: live section updates (same protocol as every overlay page) ──────

@@ -219,10 +219,11 @@ test('payload shape: messages + current + rotateMs + count', () => {
   plugin._resetForTest();
   plugin._addMessage('hello');
   const p = plugin._payload();
-  // Issue #44 added: fields, resolved, resolvedPreview
+  // Issue #44 added: resolved, resolvedPreview (the fields registry moved
+  // page-wide for the global $-autocomplete — no longer a widget key).
   assert.deepStrictEqual(
     Object.keys(p).sort(),
-    ['count', 'fields', 'hiddenCount', 'index', 'messages', 'resolved',
+    ['count', 'hiddenCount', 'index', 'messages', 'resolved',
      'resolvedPreview', 'rotateMs', 'slots', 'visibleCount']);
   assert.strictEqual(p.count, 1);
   assert.strictEqual(p.visibleCount, 1);

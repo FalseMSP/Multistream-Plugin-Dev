@@ -210,16 +210,21 @@ async function _handleAction(body) {
   _notify();
 
   try {
+    // Issue #44 follow-up: $replacement fields resolve at PUSH time — the
+    // platforms receive the expanded title, while the widget keeps the raw
+    // text (fields intact) for future edits, same contract as onscreen-text.
+    const rf = require('../../replacement-fields');
+    const outTitle = rf.applyFields(String(title ?? ''));
     if (platform === 'twitch') {
       if (!_twitch) throw new Error('Twitch module not available');
-      await _twitch.updateStreamInfo({ title, tags, category });
+      await _twitch.updateStreamInfo({ title: outTitle, tags, category });
       if (title)    _state.twitch.title    = title;
       if (tags)     _state.twitch.tags     = tags;
       if (category) _state.twitch.category = category;
 
     } else {
       if (!_youtube) throw new Error('YouTube module not available');
-      await _youtube.updateVideoInfo({ title, tags, categoryId });
+      await _youtube.updateVideoInfo({ title: outTitle, tags, categoryId });
       if (title)      _state.youtube.title      = title;
       if (tags)       _state.youtube.tags       = tags;
       if (categoryId) _state.youtube.categoryId = categoryId;

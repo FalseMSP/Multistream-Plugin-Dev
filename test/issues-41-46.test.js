@@ -251,12 +251,15 @@ test('add-commands replies through applyFields (canned responses expand)', () =>
     'prefix + regex lanes resolve fields at reply time');
 });
 
-test('onscreen-text payload carries fields + resolved preview; overlay renders resolved', () => {
+test('onscreen-text payload carries resolved preview; overlay renders resolved', () => {
   const plugin = fresh('src/plugins/onscreen-text');
   plugin._resetForTest();
   plugin._addMessage('Now: $viewcount watching!');
   const p = plugin._payload();
-  assert.ok(Array.isArray(p.fields) && p.fields.length >= 5, 'registry embedded for autocomplete');
+  // Follow-up: the fields registry moved page-wide (REPLACEMENT_FIELDS
+  // embed) for the global $-autocomplete — the widget payload no longer
+  // carries its own copy.
+  assert.ok(!('fields' in p), 'widget payload no longer carries its own fields copy');
   assert.strictEqual(p.resolvedPreview[0], 'Now: 0 watching!', 'preview resolves $viewcount');
   assert.ok(p.slots[0].text.includes('$viewcount'), 'raw text keeps the field for editing');
   const ovSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src/plugins/onscreen-text/overlay.html'), 'utf8');
