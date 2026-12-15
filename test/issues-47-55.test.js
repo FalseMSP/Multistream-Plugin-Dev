@@ -508,6 +508,76 @@ test('hidden + condition compose (both gates independent)', () => {
   assert.strictEqual(p.slots.length, 0, 'hidden entries never reach slots regardless');
 });
 
+// Follow-up to #55: "$recentdono != no donations yet" — conditions can
+// reference the live replacement fields. Two things were wrong before:
+// the grammar only knew game/live (an unknown clause SILENTLY passed as
+// always-true — the message just always showed), and donation events never
+// re-pushed the payload (the verdict would have gone stale anyway).
+console.log('── #55 follow-up: $field conditions ($recentDono etc.) ──');
+
+test('$recentDono condition: fails while empty, passes once a dono lands', () => {
+  const rf  = fresh('../src/replacement-fields');
+  rf._resetForTest();
+  const ost = fresh('../src/plugins/onscreen-text');
+  ost._resetForTest();
+  ost._setStateForTest([
+    // the user's exact clause, lowercase field name and unquoted value
+    { text: 'THANKS FOR THE DONO!', condition: '$recentdono != no donations yet' },
+  ]);
+  let p = ost._payload();
+  assert.strictEqual(p.messages[0].conditionOk, false,
+    'empty dono slot == "no donations yet" → != fails (was: silently always-true)');
+  assert.strictEqual(p.slots.length, 0, 'gated message excluded from rotation');
+  rf.noteDonation({ platform: 'twitch', type: 'bits', username: 'coolviewer', amount: 500 });
+  p = ost._payload();
+  assert.strictEqual(p.messages[0].conditionOk, true, 'dono landed → clause passes');
+  assert.strictEqual(p.slots.length, 1, 'gated message enters the rotation');
+  ost._resetForTest();
+  rf._resetForTest();
+});
+
+test('$field conditions: case-insensitive, quoted values, numeric ops', () => {
+  const rf  = fresh('../src/replacement-fields');
+  rf._resetForTest();
+  const ost = fresh('../src/plugins/onscreen-text');
+  ost._resetForTest();
+  ost._setStateForTest([
+    { text: 'quoted', condition: '$recentDono != "no donations yet"' },   // quoted value
+    { text: 'numeric', condition: '$subs > 100' },                        // ordering op
+    { text: 'nonnum', condition: '$recentDono > 100' },                    // non-numeric vs op
+    { text: 'mixed', condition: 'game = "VALORANT" $recentDono != "no donations yet"' }, // AND composition
+  ]);
+  const p = ost._payload();
+  assert.strictEqual(p.messages[0].conditionOk, false, 'quoted != still fails while empty');
+  assert.strictEqual(p.messages[1].conditionOk, false, '$subs > 100 fails at 0 viewers');
+  assert.strictEqual(p.messages[2].conditionOk, false, 'non-numeric value under an ordering op fails');
+  assert.strictEqual(p.messages[3].conditionOk, false, 'AND composition: either failing clause fails all');
+  // game clause regression: the original #55 grammar still parses.
+  ost._setStateForTest([{ text: 'g', condition: 'LIVE = "TRUE"' }]);
+  assert.strictEqual(ost._payload().messages[0].conditionOk, false, 'live clause unaffected');
+  ost._resetForTest();
+  rf._resetForTest();
+});
+
+test('donation events re-push the slot list (no manual edit needed)', () => {
+  const rf  = fresh('../src/replacement-fields');
+  rf._resetForTest();
+  const ost = fresh('../src/plugins/onscreen-text');
+  ost._resetForTest();
+  // Stub queue: capture the listener init registers, owner-tagged.
+  const registered = [];
+  ost.init({ queue: { onDonation(fn, owner) { registered.push({ fn, owner }); } } });
+  assert.strictEqual(registered.length, 1, 'init registers a donation listener');
+  assert.strictEqual(registered[0].owner, 'onscreen-text', 'owner-tagged for the plugin map');
+  ost._setStateForTest([{ text: 'thanks!', condition: '$recentDono != "no donations yet"' }]);
+  rf.noteDonation({ platform: 'youtube', type: 'superchat', username: 'generous', amount: 20 });
+  registered[0].fn({ platform: 'youtube', type: 'superchat', username: 'generous', amount: 20 });
+  assert.strictEqual(ost._payload().messages[0].conditionOk, true,
+    'queue dono → listener → _notify → verdict flipped');
+  ost._resetForTest();
+  rf._resetForTest();
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // #54 — reminder-editor widget (same structure as onscreen-text)
 // ─────────────────────────────────────────────────────────────────────────────

@@ -85,9 +85,14 @@ const MAX_COND_LEN  = 200;   // a visibility rule, not a program
  *   game != "VALORANT"     never while playing VALORANT (the issue example:
  *                          "if game = VALORANT disable a certain message")
  *   live = true | live = false
- * Quoted or bare values; comparisons are case-insensitive; unknown fields /
- * malformed clauses are ignored (treated as always-true); the raw rule string
- * is kept verbatim in state and shown in the dashboard row.
+ *   $recentDono != "no donations yet"
+ *   $subs > 100
+ * Any registered replacement field ($game, $viewcount, $recentDono, $recentSub,
+ * $subs, plugin-registered ones…) can be the LEFT side of a clause, compared
+ * with = / != (string, case-insensitive) or > / >= / < / <= (numeric —
+ * non-numeric field values fail the comparison). Quoted or bare values;
+ * unknown fields / malformed clauses are ignored (treated as always-true);
+ * the raw rule string is kept verbatim in state and shown in the dashboard row.
  * @type {{ messages: object[], index: number }}
  */
 let _state = { messages: [], index: 0 };
@@ -189,22 +194,47 @@ function _streamState() {
  * Entries without a condition always pass. See the state-shape doc above
  * for the grammar; malformed clauses are ignored (never hide a message
  * because its rule has a typo — that would be unreadable AND invisible).
+ *
+ * Clause forms (AND together):
+ *   game|live  (=|!=|>|>=|<|<=)  value     — stream state fields (#55)
+ *   $field     (=|!=|>|>=|<|<=)  value     — any registered replacement
+ *                                            field, resolved live; the
+ *                                            comparison is string-based for
+ *                                            = / != (case-insensitive) and
+ *                                            numeric for the ordering ops.
  * @param {{ condition?: string }} entry
  * @param {{ game: string|null, live: boolean }} [state] current stream state
  */
 function _conditionPasses(entry, state = _streamState()) {
   const rule = entry?.condition;
   if (typeof rule !== 'string' || !rule.trim()) return true;
-  for (const clause of rule.split(/\s+(?=(?:game|live)\b)/i)) {
-    const m = /^\s*(game|live)\s*(!?=|!=)\s*"?([^"]*?)"?\s*$/i.exec(clause);
+  for (const clause of rule.split(/\s+(?=(?:game|live|\$)\b)/i)) {
+    const m = /^\s*(game|live|\$[A-Za-z0-9_]+)\s*(!?=|!=|>=?|<=?)\s*"?([^"]*?)"?\s*$/i.exec(clause);
     if (!m) continue;                     // malformed clause — ignored
     const field = m[1].toLowerCase();
-    const op    = m[2].includes('!') ? '!=' : '=';
+    const op    = m[2];
     const want  = m[3].trim().toLowerCase();
-    const have  = field === 'game'
-      ? String(state.game ?? '').toLowerCase()
-      : String(state.live);
-    const ok = op === '=' ? have === want : have !== want;
+    const have  = field.startsWith('$')
+      ? replacementFields.applyFields(field) // resolve the live field value
+      : field === 'game'
+        ? String(state.game ?? '')
+        : String(state.live);
+    if (field.startsWith('$')) {
+      // Numeric ordering ops for $fields ("$subs > 100"): both sides must
+      // parse as numbers, else the clause fails (never half-match text).
+      const a = Number(String(have).replace(/,/g, '').trim());
+      const b = Number(want.replace(/,/g, '').trim());
+      if (op === '>' || op === '>=' || op === '<' || op === '<=') {
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+        if ((op === '>'  && !(a >  b)) ||
+            (op === '>=' && !(a >= b)) ||
+            (op === '<'  && !(a <  b)) ||
+            (op === '<=' && !(a <= b))) return false;
+        continue;
+      }
+    }
+    // = / !=: string comparison, case-insensitive (both #55 fields and $fields).
+    const ok = op.includes('!') ? have.toLowerCase() !== want : have.toLowerCase() === want;
     if (!ok) return false;
   }
   return true;
@@ -1109,13 +1139,37 @@ function _init() {
   );
 }
 
+/**
+ * Re-notify when a donation event lands. Conditions can reference the live
+ * replacement fields (`$recentDono != "no donations yet"` is the canonical
+ * example), and those fields update via noteDonation() in index.js's
+ * core-owned queue.onDonation wiring — which runs BEFORE plugin init, so
+ * by the time we register here, a dono that arrived earlier is already
+ * reflected. From now on every dono re-evaluates the slot list and pushes
+ * it, so a "thanks for the dono!" message appears the moment the donation
+ * does, not on the next manual edit. Sub-type events (subs) land in the
+ * $recentSub slot via noteDonation's classification — same push covers
+ * both. Owner-tagged 'onscreen-text' so the plugin map shows the edge.
+ * @param {object} [queue] injected queue module (tests pass a stub)
+ */
+function _watchDonations(queue) {
+  const q = queue ?? (() => { try { return require('../../queue'); } catch { return null; } })();
+  if (!q?.onDonation) return;
+  q.onDonation(() => _notify(), 'onscreen-text');
+}
+
 _init();
 
 // ── Exports ──────────────────────────────────────────────────────────────────
 
 module.exports = {
   id: 'onscreen-text',
-  init() {}, // state is loaded at require time (top-level registration model)
+  init(context) {
+    // Donation-driven conditions ($recentDono…) need a push when a dono
+    // lands — wire the listener at init (queue is in the context the
+    // loader hands every plugin), owner-tagged for the plugin map.
+    try { _watchDonations(context?.queue); } catch { /* no queue in isolated tests */ }
+  },
   async processMessage(msg) { return { message: msg }; },
 
   // Test-only hooks (not part of the plugin contract).
