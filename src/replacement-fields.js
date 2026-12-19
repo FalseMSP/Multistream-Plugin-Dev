@@ -242,7 +242,7 @@ function _builtinUptime() {
   const si = require('./stream-info');
   const startedAt = si.getSnapshot()?.startedAt;
   if (!startedAt || !si.isLive()) return 'offline';
-  const ms = Date.now() - started;
+  const ms = Date.now() - startedAt;
   if (ms < 0) return 'just started';
   const h = Math.floor(ms / 3600000);
   const m = Math.floor((ms % 3600000) / 60000);
