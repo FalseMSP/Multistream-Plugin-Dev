@@ -1263,6 +1263,77 @@ async function endPrediction(predictionId, status, outcomeId) {
   return data?.data?.[0] ?? null;
 }
 
+// ── Clips (issue #57) ─────────────────────────────────────────────────────────
+//
+// POST /helix/clips is the ONLY clip-creation endpoint and it is inherently
+// Twitch-side: it captures a ~90 s window around "now" on the broadcaster's
+// live stream (default-published segment ~30 s) and always targets the Twitch
+// channel, whichever platform the !clip command was typed on (issue #57:
+// "both YT and twitch, if someone does !clip it clips the moment on twitch").
+// YouTube has no equivalent public "create clip" API — their clip tooling is
+// the clipper backend + ClipCurator — so the clip plugin calls this and posts
+// the resulting link back to the chat the command came from.
+//
+// Unlike the polls/predictions helpers, the request goes out with the QUERY
+// parameters Helix expects for this endpoint (broadcaster_id, duration,
+// title) rather than a JSON body, and returns 202 Accepted — clip encoding is
+// asynchronous, so the presence of an id is a "capture started", not a
+// "published" guarantee. The clip plugin polls GET /clips to confirm.
+
+/**
+ * Create a clip of the broadcaster's live stream (issue #57).
+ *
+ * Requires the broadcaster's user OAuth token with the `clips:edit` scope
+ * (added to twitch_auth.js) — the app token is rejected by this endpoint.
+ * Throws when the channel is offline: Helix answers 404 NOT_FOUND unless
+ * the broadcaster is live, which surfaces as "stream is offline" to chat.
+ *
+ * @param {{ duration?: number, title?: string }} [opts]
+ *   duration — published clip length in seconds (5–60, 0.1 steps, default 30)
+ *   title    — optional custom title (AutoMod-checked by Twitch)
+ * @returns {Promise<{ id: string, edit_url: string }|null>}
+ */
+async function createClip({ duration, title } = {}) {
+  const broadcasterId = await getBroadcasterId();
+  if (!broadcasterId) throw new Error('Could not resolve broadcaster ID');
+
+  // POST with query params (Helix clips contract). Build via URLSearchParams
+  // so the title is encoded safely.
+  const params = new URLSearchParams({ broadcaster_id: broadcasterId });
+  if (duration != null) {
+    const d = Number(duration);
+    if (!Number.isFinite(d) || d < 5 || d > 60) {
+      throw new Error('createClip: duration must be a number between 5 and 60');
+    }
+    params.set('duration', d.toFixed(1));
+  }
+  if (title) params.set('title', String(title).slice(0, 100));
+
+  // helixUserRequest stringifies a body — pass none; the params ARE the payload.
+  const data = await helixUserRequest('POST', `/clips?${params.toString()}`);
+  return data?.data?.[0] ?? null;
+}
+
+/**
+ * Fetch a previously created clip by id (GET /clips). Clip creation is async:
+ * the create call answers 202 with an id immediately, and the clip is only
+ * guaranteed to exist once this lookup returns it ("If after 60 seconds Get
+ * Clips hasn't returned the clip, assume it failed" — Helix docs). Exposed
+ * so the clip plugin can confirm publishing before posting the link to chat.
+ *
+ * @param {string} clipId
+ * @returns {Promise<object|null>} the clip object (contains .url, .embed_url,
+ *   .thumbnail_url, .title, …) or null while still processing / on failure.
+ */
+async function getClip(clipId) {
+  const broadcasterId = await getBroadcasterId();
+  const qs = broadcasterId
+    ? `?id=${encodeURIComponent(clipId)}&broadcaster_id=${broadcasterId}`
+    : `?id=${encodeURIComponent(clipId)}`;
+  const data = await helixRequest('GET', `/clips${qs}`);
+  return data?.data?.[0] ?? null;
+}
+
 // ── Moderator-scoped helpers (top-level convenience wrappers) ────────────────
 //
 // These are also exposed via modHandlers, but exposing them at the top level
@@ -1315,6 +1386,10 @@ module.exports = {
   getPoll,
   createPrediction,
   endPrediction,
+
+  // Clips (issue #57)
+  createClip,
+  getClip,
 
   // Helix passthrough (still exposed for plugins that need it, but the
   // CRUD helpers above should be preferred — they centralise the URL/payload

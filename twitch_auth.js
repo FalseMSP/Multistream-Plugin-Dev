@@ -43,6 +43,9 @@ const SCOPES = [
   'channel:manage:redemptions', 
   'user:edit:broadcast',
   'channel:manage:broadcast',
+  // Issue #57 (!clip): POST /helix/clips only accepts the broadcaster's
+  // user token with this scope — without it createClip() 401s.
+  'clips:edit',
 ].join(' ');
 
 if (!CLIENT_ID || !CLIENT_SECRET) {

@@ -19,6 +19,7 @@ Current inbuilt plugins:
 - Minecraft Link -> hides a regex and moves it to #plugin-chat
 - GD Level Requests -> exactly what it sounds like
 - Stream Stats -> live Twitch viewcount widget (graph over time, freezes when the stream ends, CSV export); exposes the active game + viewer state to every plugin via `context.streamInfo`
+- Clip -> `!clip` on Twitch or YouTube creates a Twitch clip of the live moment and posts the link back to that chat (issue #57)
 
 ---
 
@@ -460,3 +461,46 @@ The keyframe now translates by the **measured copy height in pixels**
 strip is built), and the membership-change position-carry reduces the old
 translateY modulo the same measured value. The `-50%` remains only as the
 pre-measurement fallback, so the first frame is still correct.
+
+## Issue #57 — !clip command
+
+### Chat-triggered clips with a Nightbot-style cooldown
+
+`!clip` is now a real chat command on **both platforms**: any viewer typing
+it on Twitch or YouTube creates a Twitch clip of the live moment (Helix
+`POST /clips` — there is no public YouTube clip API, so the capture is
+always Twitch-side, matching how the ClipCurator tooling works) and the
+finished clip's link is posted back **to the chat the command came from**,
+crediting the caller:
+
+- **Twitch:** `🎬 Clip saved for @viewer → https://clips.twitch.tv/Slug`
+- **YouTube:** `🎬 Clip saved for viewer → https://clips.twitch.tv/Slug`
+  (posted to the live stream the command was typed in, not broadcast to
+  every session)
+
+The cooldown is the Nightbot approach: **one shared global window**
+(default 30 s, live-editable in the Plugin Map), not a per-user timer —
+the goal is protecting Twitch's clip pipeline from chat spam, not rationing
+individual viewers. Everyone typing `!clip` inside the window gets
+`@earlier-viewer already clipped 12s ago — try again in 18s.` instead of a
+second capture, and the refused message is still suppressed from the
+Discord mirror. Broadcaster / mod / VIP badges bypass the gate so the
+streamer can always grab a moment mid-hype.
+
+Clip encoding is asynchronous on Twitch's side, so the plugin polls
+`GET /clips` until the clip is published (up to 45 s) before posting the
+link — if it never confirms, chat gets a "still processing — check the
+channel page" line rather than a dead link. Offline streams are refused
+with a chat line before any Helix call is spent, `!clip` with trailing
+words (`!clip plz`) still triggers, and ordinary chat containing the word
+"clip" is untouched.
+
+### Setup
+
+`!clip` needs the broadcaster's OAuth token to carry the new
+**`clips:edit`** scope (added to `twitch_auth.js`). Existing setups must
+re-run `node twitch_auth.js` once; the token refresh keeps the grant after
+that. `/clip` (Discord, mods only) creates a clip straight from Discord for
+testing the scope. The plugin's knobs — cooldown seconds, clip length,
+publish wait — are registered in the Plugin Map config system and persist
+across restarts like every other knob.
