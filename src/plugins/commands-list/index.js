@@ -40,6 +40,7 @@
 const fs   = require('fs');
 const path = require('path');
 const log  = require('../../logger');
+const { replyFor } = require('../shared/chat-reply');
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 
 // ── Persistence ───────────────────────────────────────────────────────────────
@@ -309,17 +310,7 @@ async function processMessage(msg) {
     ? 'Commands: ' + cmds.map(c => formatTrigger(c)).join(' | ')
     : 'No commands registered yet.';
 
-  let send;
-  if (msg.platform === 'youtube' && msg.videoId && _chatReply.youtubeSession) {
-    // Reply only to the stream this command came from — uses the documented
-    // chatReply.youtubeSession(videoId, text) contract instead of the old
-    // underscore-prefixed _youtubeSession backdoor.
-    const videoId = msg.videoId;
-    send = (text) => _chatReply.youtubeSession(videoId, text);
-  } else {
-    send = _chatReply[msg.platform];
-  }
-
+  const send = replyFor(_chatReply, msg);
   if (send) {
     send(reply).catch(e => log.error('[commands-list] chat reply error:', e.message));
   }

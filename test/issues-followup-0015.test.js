@@ -129,8 +129,9 @@ test('client colors: red fill for has-knobs, orange for no-knobs', () => {
 test('legend documents the two node colours', () => {
   const src = fs.readFileSync(path.resolve(__dirname, '..', 'src/dashboard/views/dashboard-page.js'), 'utf8');
   assert.ok(src.includes('pmfs-dot-plugin-noknobs'), 'orange legend dot exists');
-  assert.ok(src.includes('plugin w/ tunable config'), 'legend labels the red dot');
-  assert.ok(src.includes('plugin w/o config knobs'), 'legend labels the orange dot');
+  assert.ok(src.includes('> w/ config'), 'legend labels the red dot');
+  assert.ok(src.includes('> w/o config'), 'legend labels the orange dot');
+  assert.ok(src.includes('▸ pipeline · ⌘ commands · ⚙ knobs · ✕ off'), 'legend documents the node glyphs');
 });
 
 test('node coloring matches the plugin-config registry end-to-end', () => {

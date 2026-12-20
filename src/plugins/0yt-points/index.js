@@ -880,10 +880,8 @@ async function processMessage(msg) {
   const username = (msg.username ?? msg.author ?? 'unknown').toLowerCase();
   const text     = (msg.message ?? '').trim();
   const videoId  = msg.videoId;
-  // Use the documented per-session chat reply contract:
-  //   chatReply.youtubeSession(videoId, text)
-  // Falls back to no-op (with a warning) if the message doesn't carry a
-  // videoId or the contract isn't wired up yet.
+  // Per-session contract: never broadcast replies to all live sessions — if
+  // the message carries no videoId, warn and stay silent.
   const sessionSend = (videoId && _chatReply.youtubeSession)
     ? (replyText) => _chatReply.youtubeSession(videoId, replyText)
     : null;

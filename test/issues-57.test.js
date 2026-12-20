@@ -1,38 +1,19 @@
 'use strict';
 
 /**
- * issues-57.test.js — regression test for issue #57 ("!clip command").
+ * issues-57.test.js — !clip command (issue #57).
  *
- *   Issue body:
- *     "both YT and twitch, if someone does !clip it clips the moment on
- *      twitch" + "make it have a cooldown or something idk look into how
- *      nightbot or whatever other streams use do it." + "send the link of
- *      the clip to the chat of who did !clip".
- *
- *   Covers the three asks through the plugin's test-only hooks — no Twitch
- *   client, no Helix, no discord.js (the shim hook loads first, like every
- *   repo test that pulls plugins):
- *     1.  !clip on BOTH platforms creates the Twitch clip (createClip called
- *         once per accepted invocation, duration from the live knob).
- *     2.  Nightbot-style cooldown: a second !clip inside the window is
- *         refused with a "try again in Xs" nudge and does NOT call Helix a
- *         second time; a mod (Twitch badges) bypasses the gate.
- *     3.  Reply routing: the link goes back to the chat the command came
- *         from — twitch → twitch sender, youtube with videoId → the
- *         youtubeSession(videoId, …) sender, youtube without videoId → the
- *         broadcast youtube sender. The "still processing" fallback and the
- *         offline gate get their own cases.
+ * Covers both-platform capture, the Nightbot-style shared cooldown (mod
+ * bypass included), per-chat reply routing (twitch / youtubeSession /
+ * broadcast fallback), and the offline + failure paths — all via the
+ * plugin's test hooks, no Helix, no discord.js.
  *
  * Run: node test/issues-57.test.js
  */
 
-// The discord.js shim hook (issue #36) — the plugin requires('discord.js')
-// for its command builder; must survive the package being absent, same as
-// every other test that loads a plugin.
 require('../src/plugins/discord/hook').ensureDiscordShim();
 
 const assert = require('assert');
-const path   = require('path');
 
 let passed = 0, failed = 0;
 const tests = [];

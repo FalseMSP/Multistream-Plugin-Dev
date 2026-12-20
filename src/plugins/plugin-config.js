@@ -1,35 +1,18 @@
 'use strict';
 
 /**
- * Live-editable plugin configuration registry (issue #39 fullscreen follow-up).
- * ─────────────────────────────────────────────────────────────────────────────
- * The fullscreen Plugin Map lets the operator edit plugins' inner variables
- * straight from the browser. Since plugins historically read their knobs from
- * `process.env` at module load (a one-shot: changing them needed a restart)
- * or from per-plugin settings files, this registry centralises them:
+ * Live-editable plugin configuration registry (issue #39).
  *
- *   • A plugin declares a knob:  config.register('sfx', 'masterVolume', {
- *       label: 'Master volume', type: 'number', min: 0, max: 2, step: 0.05,
- *       get: () => _masterVolume, set: v => { _masterVolume = v; },
- *       env: 'SFX_VOLUME' })
- *   • The Plugin Map reads them all (config.list()) into the graph data and
- *     renders an editor per plugin node.
- *   • Edits POST to the 'set-plugin-config' dashboard action → config.set()
- *     applies the value through the plugin's live setter AND persists it to
- *     plugin-config.json so a restart keeps the operator's choice.
+ * Plugins declare tunable knobs (config.register) instead of one-shot
+ * process.env reads; the Plugin Map edits them live (set-plugin-config
+ * action), values persist to plugin-config.json and re-apply at boot
+ * (applyPersisted — called before plugin init).
  *
- * On boot, persisted values are re-applied through each knob's setter before
- * anything else can read them (init order: plugins load → applyPersisted()).
- * `env` documents which variable the knob supersedes; if a knob's value was
- * never persisted, the plugin's env/default stays in charge.
- *
- * Knob contract (all fields validated):
- *   id     plugin id (string, must match a real plugin dir)
- *   key    variable name (string, unique within the plugin)
- *   spec   { label, type: 'number'|'boolean'|'string', min?, max?, step?,
- *            options?, env?, get: fn, set: fn, describe? fn }
- *   spec.describe (optional) returns a one-line "what this affects now"
- *   string, e.g. live counters — shown under the editor field.
+ * Knob spec: { label, type: 'number'|'boolean'|'string', min?, max?, step?,
+ *   options?, env?, describe?, get: fn, set: fn }. `env` documents the env
+ *   var the knob supersedes; `describe()` feeds the live one-liner under the
+ *   editor field. Specs hold closures and are never serialized — list()
+ *   projects them into plain data for the graph payload.
  */
 
 const fs   = require('fs');

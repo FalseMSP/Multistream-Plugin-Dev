@@ -32,6 +32,7 @@
 const log      = require('../../logger');
 const registry = require('../commands-list');
 const replacementFields = require('../../replacement-fields');
+const { replyFor } = require('../shared/chat-reply');
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 
 // ── Chat matching ─────────────────────────────────────────────────────────────
@@ -80,12 +81,7 @@ function onChatReady(chatReply) {
 
 /** Build the platform-appropriate reply sender for a chat message. */
 function _replySender(msg) {
-  if (msg.platform === 'youtube' && msg.videoId && _chatReply.youtubeSession) {
-    // Reply only to the stream the message came from.
-    const videoId = msg.videoId;
-    return (text) => _chatReply.youtubeSession(videoId, text);
-  }
-  return _chatReply[msg.platform] ?? null;
+  return replyFor(_chatReply, msg);
 }
 
 function _compiledRegex(pattern) {

@@ -1264,41 +1264,24 @@ async function endPrediction(predictionId, status, outcomeId) {
 }
 
 // ── Clips (issue #57) ─────────────────────────────────────────────────────────
-//
-// POST /helix/clips is the ONLY clip-creation endpoint and it is inherently
-// Twitch-side: it captures a ~90 s window around "now" on the broadcaster's
-// live stream (default-published segment ~30 s) and always targets the Twitch
-// channel, whichever platform the !clip command was typed on (issue #57:
-// "both YT and twitch, if someone does !clip it clips the moment on twitch").
-// YouTube has no equivalent public "create clip" API — their clip tooling is
-// the clipper backend + ClipCurator — so the clip plugin calls this and posts
-// the resulting link back to the chat the command came from.
-//
-// Unlike the polls/predictions helpers, the request goes out with the QUERY
-// parameters Helix expects for this endpoint (broadcaster_id, duration,
-// title) rather than a JSON body, and returns 202 Accepted — clip encoding is
-// asynchronous, so the presence of an id is a "capture started", not a
-// "published" guarantee. The clip plugin polls GET /clips to confirm.
+// POST /clips is inherently Twitch-side (no public YouTube clip API): it
+// captures a window around "now" on the live stream, takes query params
+// instead of a JSON body, needs the broadcaster's user token with
+// `clips:edit`, and returns 202 — the id means "capture started", so callers
+// confirm publishing via getClip().
 
 /**
- * Create a clip of the broadcaster's live stream (issue #57).
- *
- * Requires the broadcaster's user OAuth token with the `clips:edit` scope
- * (added to twitch_auth.js) — the app token is rejected by this endpoint.
- * Throws when the channel is offline: Helix answers 404 NOT_FOUND unless
- * the broadcaster is live, which surfaces as "stream is offline" to chat.
- *
+ * Create a clip of the broadcaster's live stream.
  * @param {{ duration?: number, title?: string }} [opts]
- *   duration — published clip length in seconds (5–60, 0.1 steps, default 30)
- *   title    — optional custom title (AutoMod-checked by Twitch)
+ *   duration — clip length in seconds (5–60, default 30)
+ *   title    — custom title (AutoMod-checked by Twitch)
  * @returns {Promise<{ id: string, edit_url: string }|null>}
+ * @throws when the channel is offline (Helix answers 404 unless live)
  */
 async function createClip({ duration, title } = {}) {
   const broadcasterId = await getBroadcasterId();
   if (!broadcasterId) throw new Error('Could not resolve broadcaster ID');
 
-  // POST with query params (Helix clips contract). Build via URLSearchParams
-  // so the title is encoded safely.
   const params = new URLSearchParams({ broadcaster_id: broadcasterId });
   if (duration != null) {
     const d = Number(duration);
@@ -1309,21 +1292,15 @@ async function createClip({ duration, title } = {}) {
   }
   if (title) params.set('title', String(title).slice(0, 100));
 
-  // helixUserRequest stringifies a body — pass none; the params ARE the payload.
+  // The query params ARE the payload — no body.
   const data = await helixUserRequest('POST', `/clips?${params.toString()}`);
   return data?.data?.[0] ?? null;
 }
 
 /**
- * Fetch a previously created clip by id (GET /clips). Clip creation is async:
- * the create call answers 202 with an id immediately, and the clip is only
- * guaranteed to exist once this lookup returns it ("If after 60 seconds Get
- * Clips hasn't returned the clip, assume it failed" — Helix docs). Exposed
- * so the clip plugin can confirm publishing before posting the link to chat.
- *
+ * Fetch a clip by id — confirms an async creation finished. Returns the clip
+ * object (.url, .title, …) or null while still processing / on failure.
  * @param {string} clipId
- * @returns {Promise<object|null>} the clip object (contains .url, .embed_url,
- *   .thumbnail_url, .title, …) or null while still processing / on failure.
  */
 async function getClip(clipId) {
   const broadcasterId = await getBroadcasterId();

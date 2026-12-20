@@ -1,48 +1,19 @@
 'use strict';
 
 /**
- * Plugin: plugin-map (issue #39 + fullscreen follow-up)
- * ─────────────────────────────────────────────────────────────────────────────
- * A fullscreen, D3-force-directed relationship graph of every plugin, opened
- * from a header button on the dashboard (NOT a widget anymore — the follow-up
- * issue asked for a button that pulls it up fullscreen to mess around with).
+ * Plugin: plugin-map (issue #39)
  *
- * What the graph shows (built from REAL wiring, dynamic as plugins toggle):
- *   • Every plugin as a node, sized by its relationship count (degree) so
- *     you can see at a glance how connected each thing is.
- *   • Bundled edges: when two nodes are related in N ways (e.g. a plugin
- *     owns 3 slash commands AND listens to queue redeems), that's ONE edge
- *     whose thickness + count label = N, with the breakdown in its tooltip.
- *   • Hovering a node highlights its edges; clicking opens the details
- *     panel with the plugin's commands, editable config knobs (inner
- *     variables, persisted to plugin-config.json) and the enable toggle.
+ * Fullscreen D3 relationship graph of the plugin ecosystem, streamed to the
+ * dashboard over SSE ('plugin-map' events). Nodes are plugins (size =
+ * relationship count, red = has config knobs, orange = none, hollow = core
+ * hub, transparent = disabled); edges bundle every relation between a pair
+ * into one counted line colored by flow category (pipeline / queue / points /
+ * commands / mirror / data), dashed when purely optional. Derived from the
+ * live registries, so toggles and knob saves rebroadcast immediately.
  *
- * Data model (pushed over SSE 'plugin-map' events on every change):
- *   {
- *     plugins: [{ id, enabled, commands, hasProcessMessage, hasInteraction,
- *                 degree, relations: [{ label, count }] }],
- *     edges:   [{ from, to, count, flow, kinds: [{ label, count, flow }] }],
- *     knobs:   plugin-config.list() — every editable knob + current value
- *     updatedAt
- *   }
- *
- * `flow` is the DATA-FLOW category the edge belongs to — the follow-up
- * asked for a visual of how data moves through the system, not just who is
- * related to whom. The dashboard colors edges and animates particles along
- * them by category:
- *   pipeline  chat message hops (chat → pipeline → each processMessage plugin)
- *   queue     redeem / donation events (queue → listeners)
- *   points    the points bridge (yt-points → onPointsReady plugins)
- *   commands  slash-command ownership (plugin → discord dispatcher)
- *   mirror    the pipeline's final messages mirrored into the Discord feed
- *
- * Edges are derived from live registries (queue listener ownership, command
- * metadata, the points bridge, the Discord façade), so disabling a plugin
- * makes its edges disappear and the graph rebroadcasts immediately.
- *
- * Actions (dashboard POST /dashboard/action):
- *   • set-plugin-enabled (unchanged from the widget era)
- *   • set-plugin-config  → plugin-config.set() + rebroadcast
+ * Graph payload: { plugins, edges, knobs, commands, stats, updatedAt } —
+ * `stats` carries the at-a-glance summary (enabled/total, pipeline length,
+ * relations total, per-flow counts) the header renders.
  */
 
 const log        = require('../../logger');
@@ -67,8 +38,8 @@ function _buildGraph() {
   // carry many relations; _bundle() merges them per pair.
   const raw = [];
 
-  // 1) Chat pipeline spine: every message walks the processMessage chain
-  //    in load order. chat→pipeline→p1→p2→… Each hop is a real data path.
+  // Chat pipeline spine: every message walks the processMessage chain in
+  // load order (chat → pipeline → p1 → p2 → …).
   const pipeline = list.filter(p => p.hasProcessMessage);
   raw.push({ from: 'chat', to: 'pipeline', label: 'every message', flow: 'pipeline' });
   let prev = 'pipeline';
@@ -77,8 +48,7 @@ function _buildGraph() {
     prev = p.id;
   }
 
-  // 2) Queue listeners (redeems / donations / messages) — real registrations
-  //    pulled from queue.listHandlers() owner tags.
+  // Queue listeners — real registrations pulled from listHandlers() owner tags.
   for (const owner of _queueListenerOwners()) {
     if (owner === 'plugin-map') continue; // don't self-loop the registry peek
     if (nodes.has(owner)) {
@@ -86,10 +56,8 @@ function _buildGraph() {
     }
   }
 
-  // 3) Points bridge: the points plugin (module id 'yt-points'; directory
-  //    0yt-points — match the REGISTERED id, not the folder name) hands
-  //    itself to every plugin that exports onPointsReady (the loader in
-  //    plugins/index.js wires this during init).
+  // Points bridge: yt-points (module id, not the 0yt-points folder name) hands
+  // itself to every plugin exporting onPointsReady during init.
   if (nodes.has('yt-points')) {
     for (const p of list) {
       if (p.id !== 'yt-points' && p.hasInit && _hasPointsReady(p.id)) {
@@ -98,15 +66,14 @@ function _buildGraph() {
     }
   }
 
-  // 4) Slash commands: each command-owning plugin feeds the dispatcher.
+  // Slash-command ownership → the dispatcher. Only drawn when the discord
+  // plugin is loaded — an edge into a missing node would spawn a phantom
+  // core node with no details panel behind it.
   const cmdMeta = plugins.getPluginCommandsMeta();
   const perOwner = new Map();
   for (const m of cmdMeta) {
     perOwner.set(m.pluginId, (perOwner.get(m.pluginId) ?? 0) + 1);
   }
-  // Guard: only draw the dispatcher edges when the discord plugin is actually
-  // loaded — a command edge into a node the graph doesn't have would spawn a
-  // phantom core node with no details panel behind it.
   if (nodes.has('discord')) {
     for (const [owner, n] of perOwner) {
       if (owner === 'discord') continue;
@@ -114,23 +81,16 @@ function _buildGraph() {
     }
   }
 
-  // 5) Discord façade mirror (issue #36): the pipeline's final messages are
-  //    mirrored into the Discord feed.
+  // The pipeline's final messages are mirrored into the Discord feed.
   if (nodes.has('discord')) {
     raw.push({ from: 'pipeline', to: 'discord', label: 'chat mirror', flow: 'mirror' });
   }
 
-  // 6) Declared runtime dependencies (connection-mapping follow-up): each
-  //    plugin lists the context modules it consumes via `contextDeps` — the
-  //    wiring the five registries above can't see (sub-counter fetching
-  //    counts from twitch/youtube was invisible, so disabling discord
-  //    "mysteriously" killed its data). `optional: true` marks deps the
-  //    plugin degrades gracefully without (sub-counter only needs discord
-  //    for channel RENAMES); the dashboard renders those dashed.
+  // Declared runtime deps (contextDeps) — wiring the registries above can't
+  // see. `optional: true` → the plugin degrades gracefully without it
+  // (rendered dashed); an unknown id is a declaration typo, not a node.
   for (const p of list) {
     for (const dep of p.contextDeps ?? []) {
-      // Draw data edges only to real plugin nodes or the known core hubs —
-      // an unknown id is a declaration typo, not a node to invent.
       if (!nodes.has(dep.id) && !['twitch', 'youtube', 'streamInfo'].includes(dep.id)) continue;
       raw.push({
         from: p.id, to: dep.id,
@@ -179,6 +139,16 @@ function _buildGraph() {
     edges,
     knobs:  pluginCfg.list(),
     commands,
+    stats: {
+      enabled:   list.filter(p => p.enabled).length,
+      total:     list.length,
+      pipeline:  pipeline.length,
+      inPipeline: pipeline.filter(p => p.enabled).length,
+      relations: edges.reduce((s, e) => s + e.count, 0),
+      flows:     Object.fromEntries([...edges.reduce((m, e) =>
+        m.set(e.flow, (m.get(e.flow) ?? 0) + e.count), new Map())]),
+      disabledList: list.filter(p => !p.enabled).map(p => p.id),
+    },
     updatedAt: Date.now(),
   };
 }

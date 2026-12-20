@@ -225,6 +225,16 @@ test('plugin-map graph: bundled counted edges + degrees from real wiring', () =>
     'premium-roll /pull listed in graph.commands');
   // Knobs are embedded for the config editor.
   assert.ok(graph.knobs && typeof graph.knobs === 'object', 'knobs map present');
+  // At-a-glance stats block (header summary): consistent with the payload
+  // itself, so the dashboard never recomputes from edges.
+  const s = graph.stats;
+  assert.ok(s && typeof s === 'object', 'stats block present');
+  assert.strictEqual(s.total, graph.plugins.length, 'stats.total matches plugins');
+  assert.strictEqual(s.enabled, graph.plugins.filter(p => p.enabled).length, 'stats.enabled matches');
+  assert.strictEqual(s.relations, graph.edges.reduce((acc, e) => acc + e.count, 0), 'stats.relations matches edges');
+  assert.ok(s.pipeline >= 1 && s.pipeline <= s.total, 'stats.pipeline is the message chain length');
+  const flowSum = Object.values(s.flows ?? {}).reduce((acc, n) => acc + n, 0);
+  assert.strictEqual(flowSum, s.relations, 'stats.flows sum to relations');
 });
 
 test('plugin-config registry: real knobs registered, editable, persisted', async () => {

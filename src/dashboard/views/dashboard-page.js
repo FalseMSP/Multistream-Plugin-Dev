@@ -1134,10 +1134,11 @@ function buildDashboardPage() {
       <div class="pmfs-canvas-wrap" id="pmfs-canvas-wrap">
         <svg class="pmfs-svg" id="pmfs-svg"></svg>
         <div class="pmfs-legend" id="pmfs-legend">
-          <span><i class="pmfs-dot pmfs-dot-plugin"></i> plugin w/ tunable config</span>
-          <span><i class="pmfs-dot pmfs-dot-plugin-noknobs"></i> plugin w/o config knobs</span>
+          <span><i class="pmfs-dot pmfs-dot-plugin"></i> w/ config</span>
+          <span><i class="pmfs-dot pmfs-dot-plugin-noknobs"></i> w/o config</span>
           <span><i class="pmfs-dot pmfs-dot-core"></i> core</span>
           <span><i class="pmfs-dot pmfs-dot-off"></i> disabled</span>
+          <span>▸ pipeline · ⌘ commands · ⚙ knobs · ✕ off</span>
         </div>
         <div class="pmfs-legend pmfs-legend-flows" style="left:14px;bottom:28px">
           <span><i class="pmfs-sw pmfs-flow-pipeline"></i> chat pipeline</span>
@@ -2520,9 +2521,18 @@ ${collisionBrowserJs()}
       c.setAttribute('stroke', n.enabled === false ? 'var(--muted)' : 'var(--border)');
       c.setAttribute('stroke-width', '1.5');
       g.appendChild(c);
+      // Role glyphs under the name: ▸ message pipeline · ⌘ slash commands ·
+      // ⚙ config knobs · ✕ disabled — the panel data without the panel.
+      const marks = [];
+      if (!n.core) {
+        if (n.plugin?.hasProcessMessage) marks.push('▸');
+        if ((n.plugin?.commands ?? 0) > 0) marks.push('⌘' + n.plugin.commands);
+        if (n.hasKnobs) marks.push('⚙');
+        if (n.enabled === false) marks.push('✕');
+      }
       const tx = document.createElementNS(svgNs, 'text');
       tx.setAttribute('y', (n.r || 8) + 11);
-      tx.textContent = n.id;
+      tx.textContent = n.id + (marks.length ? '  ' + marks.join(' ') : '');
       g.appendChild(tx);
       g.addEventListener('mousemove', (ev) => {
         const rels = n.plugin?.relations ?? [];
@@ -2721,8 +2731,7 @@ ${collisionBrowserJs()}
     });
     pmUpdatePositions();
     pmEnsureParticleLoop();
-    pmfsSub.textContent = 'radial fallback (D3 CDN unreachable) — ' +
-      pmGraph.plugins.filter(p => p.enabled).length + '/' + pmGraph.plugins.length + ' on';
+    pmfsSub.innerHTML = pmStatsHtml() + ' <span style="opacity:.6">(radial fallback — D3 CDN unreachable)</span>';
   }
 
   // D3 force layout: ticks only mutate node.x/y and call pmUpdatePositions —
@@ -2771,8 +2780,26 @@ ${collisionBrowserJs()}
     for (const { g } of pmNodeEls.values()) drag(pmD3.select(g));
 
     pmEnsureParticleLoop();
-    pmfsSub.textContent = pmGraph.plugins.filter(p => p.enabled).length + '/' + pmGraph.plugins.length +
-      ' on · ' + pmGraph.edges.reduce((s, e) => s + e.count, 0) + ' relationships';
+    pmfsSub.innerHTML = pmStatsHtml();
+  }
+
+  // At-a-glance header summary from the graph payload's stats block:
+  // enabled/total · pipeline stages · total relations · per-flow counts.
+  function pmStatsHtml() {
+    const s = pmGraph?.stats;
+    if (!s) {
+      const n = pmGraph?.plugins.length ?? 0;
+      const on = pmGraph?.plugins.filter(p => p.enabled).length ?? 0;
+      return on + '/' + n + ' on';
+    }
+    const flows = Object.entries(s.flows ?? {})
+      .map(([f, n]) => '<span style="color:var(--muted)">·</span> ' +
+        '<i class="pmfs-sw pmfs-flow-' + f + '"></i>' + n)
+      .join(' ');
+    return '<b>' + s.enabled + '/' + s.total + ' on</b>' +
+      ' · ' + s.pipeline + '-stage pipeline' +
+      ' · ' + s.relations + ' relations' +
+      (flows ? ' ' + flows : '');
   }
 
   // Details panel for a plugin node: toggle, relations, commands, knobs.

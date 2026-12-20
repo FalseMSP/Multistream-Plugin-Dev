@@ -157,6 +157,9 @@ many things* relate and *which way the data flows*:
 - node size scales with a plugin's relationship count; parallel
   relationships bundle into one edge whose width and ×N label count the
   ways, and hovering lists the breakdown;
+- **node labels carry role glyphs** — `▸` sits in the message pipeline,
+  `⌘N` owns N slash commands, `⚙` has config knobs, `✕` is disabled — so
+  the panel data is readable without opening any panel;
 - **node fill color tells you which plugins are tunable**: plugins that
   registered config knobs are **red**, plugins without any tunable config
   are **orange** (core nodes stay hollow, disabled ones stay outlined) —
@@ -172,9 +175,12 @@ many things* relate and *which way the data flows*:
 - clicking empty canvas deselects the highlighted node; typing in the
   filter box dims non-matches without re-running the layout.
 
-The header stays visible and clickable above the map (the button toggles
-it, and Escape closes it), and if the D3 CDN is unreachable the map falls
-back to a radial layout, so it always works.
+The header subtitle doubles as a live summary — `42/48 on · 38-stage
+pipeline · 214 relations` plus one colored chip per flow category — so the
+counts are readable at a glance without hovering anything. The header stays
+visible and clickable above the map (the button toggles it, and Escape
+closes it), and if the D3 CDN is unreachable the map falls back to a radial
+layout, so it always works.
 
 Clicking a node opens its details panel with:
 - the plugin's relationship list and slash commands;
