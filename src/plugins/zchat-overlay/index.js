@@ -250,7 +250,7 @@ for (const platform of ['youtube', 'twitch']) {
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
     }).toString(),
   };
-  registerSection(`chat-overlay-${platform}`, widgetOpts);
+  registerSection(`chat-overlay-${platform}`, { ...widgetOpts, source: 'zchat-overlay' });
   dashboard.registerWidget(`chat-overlay-${platform}`, widgetOpts);
   updateSection(`chat-overlay-${platform}`, { messages: [], showLevels: _showLevels });
 }
@@ -318,7 +318,7 @@ const combinedOpts = {
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
     }).toString(),
 };
-registerSection('chat-overlay-combined', combinedOpts);
+registerSection('chat-overlay-combined', { ...combinedOpts, source: 'zchat-overlay' });
 dashboard.registerWidget('chat-overlay-combined', combinedOpts);
 updateSection('chat-overlay-combined', { messages: [], showLevels: _showLevels });
 

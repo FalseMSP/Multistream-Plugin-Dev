@@ -194,7 +194,7 @@ function _sanitizeIcon(v) {
   return s; // well-formed safe SVG → passes through as HTML
 }
 
-function registerSection(id, { title, icon = '', order = 50, render }) {
+function registerSection(id, { title, icon = '', order = 50, render, source }) {
   if (typeof render !== 'string') {
     throw new TypeError(
       `[overlay] registerSection('${id}'): opts.render must be a function serialised ` +
@@ -204,7 +204,9 @@ function registerSection(id, { title, icon = '', order = 50, render }) {
   // Sanitized once, at the door — both the mosaic (_buildHtml) and the
   // standalone pages (buildStandaloneSectionPage) interpolate s.icon after
   // this point, so a hostile string can never reach either surface raw.
-  _sections.set(id, { title, icon: _sanitizeIcon(icon), order, render, data: null });
+  // `source` tags the owning plugin (plugin-map edges); defaults to the
+  // section id, which is the plugin id for every shipped registrant.
+  _sections.set(id, { title, icon: _sanitizeIcon(icon), order, render, data: null, source: source ?? id });
   log.info(`[overlay] Section registered: ${id}`);
 }
 
@@ -1211,6 +1213,11 @@ function _getSectionMeta(id) {
   return { id, title: s.title, icon: s.icon, render: s.render };
 }
 
+/** Every registered section as [{ id, title, source }] — the plugin map's overlay edges. */
+function listSections() {
+  return [..._sections.entries()].map(([id, s]) => ({ id, title: s.title, source: s.source ?? id }));
+}
+
 function _getSectionData(id) {
   return _sections.get(id)?.data ?? null;
 }
@@ -1340,6 +1347,7 @@ module.exports = {
   updateSection,
   registerOverlayPage,   // issue #42: standalone OBS page registry
   listOverlayPages,      // issue #42
+  listSections,          // plugin-map edges: section ownership
   broadcastEvent,
   updatePollOverlay,
   addRoute,

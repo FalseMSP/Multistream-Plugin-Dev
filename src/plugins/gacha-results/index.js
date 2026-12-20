@@ -510,7 +510,7 @@ function init() {
   } else {
     log.warn('[gacha-results] gacha.onResult not available — widget will stay empty.');
   }
-  dashboard.registerAction('gacha-fulfill-result', _handleFulfillAction);
+  dashboard.registerAction('gacha-fulfill-result', _handleFulfillAction, 'gacha-results');
   _pushState();
   log.info('[gacha-results] Plugin loaded. Auto-remove: SFX=[' + [...SFX_REDEEM_TITLES].join(', ') + '] auto-fulfill=[' + [...AUTO_FULFILL_REDEEM_TITLES].join(', ') + ']');
 }

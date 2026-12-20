@@ -18,9 +18,11 @@
 
 const log        = require('../../logger');
 const { broadcast } = require('../../dashboard/sse');
-const { registerAction } = require('../../dashboard/actions');
+const actions   = require('../../dashboard/actions');
+const { registerAction } = actions;
 const plugins    = require('../index');
 const queue      = require('../../queue');
+const overlay    = require('../../overlay-server');
 const pluginCfg  = require('../plugin-config');
 
 // ── Graph construction ───────────────────────────────────────────────────────
@@ -101,6 +103,42 @@ function _buildGraph() {
     }
   }
 
+  // OBS surfaces: every overlay page + mosaic section feeds the overlay
+  // server (owner tags from registerOverlayPage's source / registerSection's
+  // source). Only owners that are real plugins draw edges — core
+  // registrants (dashboard itself) don't spawn phantom nodes.
+  const overlaySurfaces = [];
+  try { overlaySurfaces.push(...overlay.listOverlayPages()); } catch { /* overlay server absent */ }
+  try { overlaySurfaces.push(...overlay.listSections()); } catch { /* overlay server absent */ }
+  const overlayOwners = new Map();
+  for (const s of overlaySurfaces) {
+    const owner = s.source ?? s.id;
+    if (!nodes.has(owner)) continue;
+    const kind = s.route !== undefined ? 'OBS page' : 'overlay section';
+    const n = overlayOwners.get(owner) ?? { pages: 0, sections: 0 };
+    if (kind === 'OBS page') n.pages++; else n.sections++;
+    overlayOwners.set(owner, n);
+  }
+  for (const [owner, n] of overlayOwners) {
+    const parts = [];
+    if (n.pages) parts.push(`${n.pages} OBS page${n.pages === 1 ? '' : 's'}`);
+    if (n.sections) parts.push(`${n.sections} overlay section${n.sections === 1 ? '' : 's'}`);
+    raw.push({ from: owner, to: 'overlay', label: parts.join(' + '), flow: 'overlay' });
+  }
+
+  // Dashboard actions: widget buttons POST /dashboard/action — the owner tag
+  // comes from registerAction(name, handler, owner). Same phantom-node rule.
+  let actionList = [];
+  try { actionList = actions.listActions(); } catch { /* actions registry absent */ }
+  const actionOwners = new Map();
+  for (const a of actionList) {
+    if (!a.owner || !nodes.has(a.owner)) continue;
+    actionOwners.set(a.owner, (actionOwners.get(a.owner) ?? 0) + 1);
+  }
+  for (const [owner, n] of actionOwners) {
+    raw.push({ from: 'dashboard', to: owner, label: `${n} action${n === 1 ? '' : 's'}`, flow: 'actions' });
+  }
+
   // Bundle per unordered pair (directed pairs kept distinct: chat→x ≠ x→chat).
   const edges = _bundle(raw);
 
@@ -134,11 +172,26 @@ function _buildGraph() {
     (commands[m.pluginId] ??= []).push({ name: m.name, description: m.description ?? '' });
   }
 
+  // Hub surface inventories for the details panel: clicking the overlay or
+  // dashboard hub lists every OBS page/section or widget action it serves.
+  const surfaces = {
+    overlay: overlaySurfaces.map(s => ({
+      id: s.route ?? s.id,
+      title: s.title ?? s.id,
+      owner: s.source ?? s.id,
+      kind: s.route !== undefined ? 'page' : 'section',
+    })),
+    dashboard: actionList
+      .filter(a => a.owner)
+      .map(a => ({ id: a.name, title: a.name, owner: a.owner, kind: 'action' })),
+  };
+
   return {
     plugins: pluginsOut,
     edges,
     knobs:  pluginCfg.list(),
     commands,
+    surfaces,
     stats: {
       enabled:   list.filter(p => p.enabled).length,
       total:     list.length,
@@ -220,7 +273,7 @@ function init() {
     if (!result) return { ok: false, error: `Unknown plugin id: ${pluginId}` };
     _push();
     return { ok: true, ...result };
-  });
+  }, 'plugin-map');
 
   // Config-knob editor (fullscreen follow-up). Body: { pluginId, key, value }.
   registerAction('set-plugin-config', async (body) => {
@@ -229,7 +282,7 @@ function init() {
     const result = pluginCfg.set(pluginId, key, body.value);
     _push(); // knob value in graph data + any live describe() text
     return result;
-  });
+  }, 'plugin-map');
 
   _push();
   log.info('[plugin-map] Loaded — fullscreen map data streaming over SSE; header button opens it.');

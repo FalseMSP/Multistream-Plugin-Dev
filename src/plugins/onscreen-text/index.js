@@ -1142,42 +1142,42 @@ dashboard.registerWidget('onscreen-text', {
 dashboard.registerAction('onscreen-text-add', async (body) => {
   try { return _addMessage(body && body.text, body && body.group); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 dashboard.registerAction('onscreen-text-remove', async (body) => {
   try { return _removeMessage(body && body.index); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 dashboard.registerAction('onscreen-text-edit', async (body) => {
   try { return _editMessage(body && body.index, body && body.fields); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 dashboard.registerAction('onscreen-text-reorder', async (body) => {
   try { return _reorder(body && body.from, body && body.to, body && body.mode); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 dashboard.registerAction('onscreen-text-reorder-group', async (body) => {
   try { return _reorderGroup(body && body.group, body && body.to, body && body.mode); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 dashboard.registerAction('onscreen-text-rename-group', async (body) => {
   try { return _renameGroup(body && body.group, body && body.name); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 dashboard.registerAction('onscreen-text-ungroup', async (body) => {
   try { return _ungroup(body && body.group); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 dashboard.registerAction('onscreen-text-hide', async (body) => {
   try { return _hideMessage(body && body.index, body && body.hidden); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'onscreen-text');
 
 // ── OBS overlay: section + standalone page ─────────────────────────────────
 

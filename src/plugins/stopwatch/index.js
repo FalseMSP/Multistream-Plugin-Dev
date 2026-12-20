@@ -751,7 +751,7 @@ dashboard.registerAction('stopwatch-create', async (body) => {
     log.warn(`[stopwatch] create failed: ${err.message}`);
     return { ok: false, error: err.message };
   }
-});
+}, 'stopwatch');
 
 dashboard.registerAction('stopwatch-select', async (body) => {
   try {
@@ -761,22 +761,22 @@ dashboard.registerAction('stopwatch-select', async (body) => {
     log.warn(`[stopwatch] select failed: ${err.message}`);
     return { ok: false, error: err.message };
   }
-});
+}, 'stopwatch');
 
 dashboard.registerAction('stopwatch-start', async () => {
   try { start();  return { ok: true }; }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'stopwatch');
 
 dashboard.registerAction('stopwatch-pause', async () => {
   try { pause();  return { ok: true }; }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'stopwatch');
 
 dashboard.registerAction('stopwatch-reset', async () => {
   try { reset();  return { ok: true }; }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'stopwatch');
 
 dashboard.registerAction('stopwatch-set', async (body) => {
   try {
@@ -786,7 +786,7 @@ dashboard.registerAction('stopwatch-set', async (body) => {
     log.warn(`[stopwatch] set failed: ${err.message}`);
     return { ok: false, error: err.message };
   }
-});
+}, 'stopwatch');
 
 dashboard.registerAction('stopwatch-rename', async (body) => {
   try {
@@ -796,7 +796,7 @@ dashboard.registerAction('stopwatch-rename', async (body) => {
     log.warn(`[stopwatch] rename failed: ${err.message}`);
     return { ok: false, error: err.message };
   }
-});
+}, 'stopwatch');
 
 dashboard.registerAction('stopwatch-delete', async (body) => {
   try {
@@ -806,7 +806,7 @@ dashboard.registerAction('stopwatch-delete', async (body) => {
     log.warn(`[stopwatch] delete failed: ${err.message}`);
     return { ok: false, error: err.message };
   }
-});
+}, 'stopwatch');
 
 // ── Discord slash command ──────────────────────────────────────────────────
 

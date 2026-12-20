@@ -27,7 +27,7 @@
  *     goes further back. Optional: absent client → the panel simply omits
  *     the section (no error).
  *
- * Wiring: dashboard.registerAction('click-info', …) exposes
+ * Wiring: dashboard.registerAction('click-info', …, 'click-info') exposes
  * POST /dashboard/action { action: 'click-info', username } → the dossier
  * JSON. The mod modal gains an "ℹ Info" button (injected by this patch's
  * dashboard-page.js edit) that opens the info panel inside the modal.
@@ -273,7 +273,7 @@ function init() {
       log.error('[click-info] dossier failed:', err.message);
       return { ok: false, error: err.message };
     }
-  });
+  }, 'click-info');
   log.info('[click-info] Viewer dossier service ready (mod modal "ℹ Info" button).');
 }
 

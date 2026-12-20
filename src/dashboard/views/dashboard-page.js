@@ -811,12 +811,16 @@ function buildDashboardPage() {
   .pmfs-flow-commands  { stroke: #ce93d8; }
   .pmfs-flow-mirror    { stroke: #f06292; }
   .pmfs-flow-data      { stroke: #80cbc4; }
+  .pmfs-flow-overlay   { stroke: #64b5f6; }
+  .pmfs-flow-actions   { stroke: #ff8a65; }
   .pmfs-flow-pipeline.pmfs-particle { fill: #4fc3f7; }
   .pmfs-flow-queue.pmfs-particle     { fill: #ffb74d; }
   .pmfs-flow-points.pmfs-particle    { fill: #aed581; }
   .pmfs-flow-commands.pmfs-particle  { fill: #ce93d8; }
   .pmfs-flow-mirror.pmfs-particle    { fill: #f06292; }
   .pmfs-flow-data.pmfs-particle      { fill: #80cbc4; }
+  .pmfs-flow-overlay.pmfs-particle   { fill: #64b5f6; }
+  .pmfs-flow-actions.pmfs-particle   { fill: #ff8a65; }
   /* Dashed = optional dependency: the source plugin keeps working (maybe
      degraded) when the target is absent/disabled — e.g. sub-counter needs
      discord only for channel renames, its data fetches run without it. */
@@ -1147,6 +1151,8 @@ function buildDashboardPage() {
           <span><i class="pmfs-sw pmfs-flow-commands"></i> slash commands</span>
           <span><i class="pmfs-sw pmfs-flow-mirror"></i> discord mirror</span>
           <span><i class="pmfs-sw pmfs-flow-data"></i> declared data deps</span>
+          <span><i class="pmfs-sw pmfs-flow-overlay"></i> OBS pages / sections</span>
+          <span><i class="pmfs-sw pmfs-flow-actions"></i> dashboard actions</span>
           <span>node size = relationships · width = ways · dots = data flow</span>
         </div>
         <div class="pmfs-tooltip" id="pmfs-tooltip"></div>
@@ -2325,10 +2331,12 @@ ${collisionBrowserJs()}
   // anchors are the non-plugin hubs chat / pipeline / queue.
   const PM_CORE_IDS  = new Set(['chat', 'pipeline', 'queue']);
   // Runtime context hubs (connection-mapping follow-up): real modules in the
-  // init context that plugins declare deps on via contextDeps. They render
-  // like core anchors (hollow, dark) because they're not toggleable plugins
-  // — but they are real data sources, so deps point AT them.
-  const PM_HUB_IDS   = new Set(['twitch', 'youtube', 'streamInfo']);
+  // init context that plugins declare deps on via contextDeps, plus the
+  // surface hubs (overlay = OBS pages/sections, dashboard = widget actions).
+  // They render like core anchors (hollow, dark) because they're not
+  // toggleable plugins — but they are real data sources, so deps point AT
+  // them.
+  const PM_HUB_IDS   = new Set(['twitch', 'youtube', 'streamInfo', 'overlay', 'dashboard']);
 
   let pmGraph = null;        // latest SSE graph payload
   let pmSim   = null;        // d3 force simulation
@@ -2802,13 +2810,43 @@ ${collisionBrowserJs()}
       (flows ? ' ' + flows : '');
   }
 
+  // Surface-hub details panel (overlay / dashboard): the inventory the
+  // backend's surfaces block carries — OBS pages+sections or widget
+  // actions, grouped by owning plugin. null for ids with no inventory.
+  function pmHubPanel(id) {
+    const surfaces = pmGraph?.surfaces?.[id];
+    if (!Array.isArray(surfaces) || surfaces.length === 0) return null;
+    const esc = window.__pmEsc;
+    const HUB_META = {
+      overlay:   { title: 'Overlay server', meta: 'OBS pages + dashboard mosaic sections' },
+      dashboard: { title: 'Dashboard actions', meta: 'widget buttons → POST /dashboard/action' },
+    };
+    const meta = HUB_META[id] ?? { title: id, meta: 'surface hub' };
+    let html = '<div class="pmfs-d-title">' + esc(meta.title) + '</div>' +
+      '<div class="pmfs-d-meta">' + esc(meta.meta) + ' · ' + surfaces.length + ' total</div>';
+    const byOwner = new Map();
+    for (const s of surfaces) {
+      (byOwner.set(s.owner, byOwner.get(s.owner) ?? []).get(s.owner)).push(s);
+    }
+    for (const [owner, list] of [...byOwner.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">' + esc(owner) +
+        ' (' + list.length + ')</div>';
+      for (const s of list) {
+        html += '<div class="pmfs-d-cmd"><b>' + esc(s.id) + '</b> <span>' + esc(s.kind) +
+          (s.title && s.title !== s.id ? ' — ' + esc(s.title) : '') + '</span></div>';
+      }
+      html += '</div>';
+    }
+    return html;
+  }
+
   // Details panel for a plugin node: toggle, relations, commands, knobs.
   // Selecting only re-dims the graph — no relayout, so the view you had
   // stays exactly where it was.
   function pmSelect(id) {
     pmSelected = id;
     const p = pmGraph?.plugins.find(x => x.id === id);
-    if (!p) { pmfsDetails.innerHTML = '<div class="pmfs-details-empty">Core node — click a plugin for details.</div>'; pmApplyDim(); return; }
+    if (!p) { pmfsDetails.innerHTML = pmHubPanel(id) ?? '<div class="pmfs-details-empty">Core node — click a plugin for details.</div>'; pmApplyDim(); return; }
     const esc = window.__pmEsc;
     const knobs = (pmGraph.knobs?.[id]) ?? [];
     const cmds  = pmGraph.commands?.[id] ?? [];

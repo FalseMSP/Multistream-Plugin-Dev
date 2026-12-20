@@ -166,9 +166,10 @@ many things* relate and *which way the data flows*:
   the legend documents all four;
 - edges are **colored by data-flow category** — chat pipeline (blue),
   redeem/donation events (orange), the points bridge (green), slash-command
-  ownership (purple), the Discord mirror (pink) — with a legend, and small
-  **particles ride each edge in the direction the data moves**, so the
-  map reads as a flow diagram rather than a wiring list;
+  ownership (purple), the Discord mirror (pink), declared data deps
+  (teal), OBS surfaces (light blue) and dashboard actions (coral) — with a
+  legend, and small **particles ride each edge in the direction the data
+  moves**, so the map reads as a flow diagram rather than a wiring list;
 - zooming is cursor-anchored and smooth (d3.zoom — the point under your
   mouse stays under your mouse); drag nodes to rearrange, drag the
   background to pan, wheel to zoom, **Reset view** returns to the default;
@@ -181,6 +182,13 @@ counts are readable at a glance without hovering anything. The header stays
 visible and clickable above the map (the button toggles it, and Escape
 closes it), and if the D3 CDN is unreachable the map falls back to a radial
 layout, so it always works.
+
+Besides chat/pipeline/queue, two **surface hub nodes** collect the wiring
+the old map couldn't see: **overlay** (every OBS page and dashboard mosaic
+section, owner-tagged) and **dashboard** (every widget action handler).
+Clicking a hub lists its full inventory — every OBS page/section or widget
+action with its owning plugin — so "what renders on screen?" and "which
+buttons exist?" are one click each.
 
 Clicking a node opens its details panel with:
 - the plugin's relationship list and slash commands;

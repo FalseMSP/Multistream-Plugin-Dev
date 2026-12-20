@@ -445,12 +445,12 @@ dashboard.registerAction('timer-set',    async (body) => {
     log.warn(`[timer] set failed: ${err.message}`);
     return { ok: false, error: err.message };
   }
-});
+}, 'timer');
 
-dashboard.registerAction('timer-start',  async () => { start();   log.info('[timer] start');  return { ok: true }; });
-dashboard.registerAction('timer-pause',  async () => { pause();   log.info('[timer] pause');  return { ok: true }; });
-dashboard.registerAction('timer-resume', async () => { resume();  log.info('[timer] resume'); return { ok: true }; });
-dashboard.registerAction('timer-reset',  async () => { reset();   log.info('[timer] reset');  return { ok: true }; });
+dashboard.registerAction('timer-start',  async () => { start();   log.info('[timer] start');  return { ok: true }; }, 'timer');
+dashboard.registerAction('timer-pause',  async () => { pause();   log.info('[timer] pause');  return { ok: true }; }, 'timer');
+dashboard.registerAction('timer-resume', async () => { resume();  log.info('[timer] resume'); return { ok: true }; }, 'timer');
+dashboard.registerAction('timer-reset',  async () => { reset();   log.info('[timer] reset');  return { ok: true }; }, 'timer');
 
 // ── Discord slash command ──────────────────────────────────────────────────
 

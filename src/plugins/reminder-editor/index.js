@@ -445,27 +445,27 @@ dashboard.registerWidget('reminder-editor', {
 dashboard.registerAction('reminder-editor-add', async (body) => {
   try { return _addMessage(body && body.text, body && body.platform); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'reminder-editor');
 
 dashboard.registerAction('reminder-editor-remove', async (body) => {
   try { return _removeMessage(body && body.index); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'reminder-editor');
 
 dashboard.registerAction('reminder-editor-edit', async (body) => {
   try { return _editMessage(body && body.index, body && body.fields); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'reminder-editor');
 
 dashboard.registerAction('reminder-editor-hide', async (body) => {
   try { return _hideMessage(body && body.index, body && body.hidden); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'reminder-editor');
 
 dashboard.registerAction('reminder-editor-reorder', async (body) => {
   try { return _reorder(body && body.index, body && body.dir); }
   catch (err) { return { ok: false, error: err.message }; }
-});
+}, 'reminder-editor');
 
 // ── Plugin lifecycle ──────────────────────────────────────────────────────────
 

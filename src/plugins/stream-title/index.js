@@ -258,7 +258,7 @@ module.exports = {
     if (!_twitch)  log.warn('[stream-title] twitch module not in init context');
     if (!_youtube) log.warn('[stream-title] youtube module not in init context');
 
-    dashboard.registerAction('set-stream-info', _handleAction);
+    dashboard.registerAction('set-stream-info', _handleAction, 'stream-title');
     _notify();
   },
 

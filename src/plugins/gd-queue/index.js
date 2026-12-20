@@ -483,7 +483,7 @@ registerSection('gd-queue', {
 // any notes. Renders on the /overlay mosaic; the dedicated /gd-now-playing
 // OBS source is the plain-text overlay.html page instead (sub-counter style).
 
-registerSection('gd-now-playing', {
+registerSection('gd-now-playing', { source: 'gd-queue',
   title: 'Now Playing',
   order: 9, // sits above the Level Queue card
   icon: `<svg viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg">

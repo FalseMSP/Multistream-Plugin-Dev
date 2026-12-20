@@ -192,7 +192,7 @@ dashboard.registerAction('stream-links:disable', async (body) => {
 
   _removeStream(id);
   return { ok: true };
-});
+}, 'stream-links');
 
 // ── Plugin lifecycle ──────────────────────────────────────────────────────────
 

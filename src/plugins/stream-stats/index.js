@@ -525,7 +525,7 @@ function init(context) {
     log.warn('[stream-stats] streamInfo module not in init context — update index.js to pass context.streamInfo');
   }
 
-  dashboard.registerAction('stream-stats-csv', _handleCsvAction);
+  dashboard.registerAction('stream-stats-csv', _handleCsvAction, 'stream-stats');
 
   if (_streamInfo?.onStreamEvent) {
     _streamInfo.onStreamEvent(() => _notify());

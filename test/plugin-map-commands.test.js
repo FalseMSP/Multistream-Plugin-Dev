@@ -170,14 +170,14 @@ test('plugin-map graph: bundled counted edges + degrees from real wiring', () =>
       'kind counts sum to the bundled count');
     // Flow category (follow-up: visualize the flow of DATA, not just
     // relationships): every edge and every kind is tagged with one of the
-    // six categories the map colors + animates.
-    const FLOWS = ['pipeline', 'queue', 'points', 'commands', 'mirror', 'data'];
+    // eight categories the map colors + animates.
+    const FLOWS = ['pipeline', 'queue', 'points', 'commands', 'mirror', 'data', 'overlay', 'actions'];
     assert.ok(FLOWS.includes(e.flow), `edge flow category present (${e.flow})`);
     for (const k of e.kinds) assert.ok(FLOWS.includes(k.flow), 'kind flow category');
   }
-  // All six categories really occur in a booted graph.
+  // All eight categories really occur in a booted graph.
   const flowsSeen = new Set(graph.edges.map(e => e.flow));
-  for (const f of ['pipeline', 'queue', 'points', 'commands', 'mirror', 'data']) {
+  for (const f of ['pipeline', 'queue', 'points', 'commands', 'mirror', 'data', 'overlay', 'actions']) {
     assert.ok(flowsSeen.has(f), `flow category ${f} occurs`);
   }
   // The points bridge targets the plugin's REGISTERED id ('yt-points', not
@@ -208,6 +208,33 @@ test('plugin-map graph: bundled counted edges + degrees from real wiring', () =>
   assert.strictEqual(scYt.optional, false, 'youtube dep is hard');
   // Unknown dep ids must NOT spawn phantom nodes (declaration typo guard).
   assert.ok(!graph.edges.some(e => e.to === 'does-not-exist'), 'no phantom dep nodes');
+  // ── surface hubs: OBS + dashboard wiring the registries now expose ──
+  // The overlay hub exists and carries counted edges from section/page
+  // owners (sfx registers a section; stopwatch registers a page).
+  assert.ok(graph.edges.some(e => e.to === 'overlay' && e.flow === 'overlay'),
+    'overlay hub edge exists');
+  const sfxEdge = graph.edges.find(e => e.from === 'sfx' && e.to === 'overlay');
+  assert.ok(sfxEdge, 'sfx→overlay edge from section ownership');
+  assert.ok(sfxEdge.kinds.some(k => /overlay section/.test(k.label)),
+    'edge labels the section count');
+  const swEdge = graph.edges.find(e => e.from === 'stopwatch' && e.to === 'overlay');
+  assert.ok(swEdge, 'stopwatch→overlay edge from OBS page ownership');
+  // The dashboard hub: actions flow FROM the dashboard widgets INTO the
+  // plugin that registered the handler (owner tags).
+  const osdEdge = graph.edges.find(e => e.from === 'dashboard' && e.to === 'onscreen-text');
+  assert.ok(osdEdge, 'dashboard→onscreen-text action edge exists');
+  assert.strictEqual(osdEdge.flow, 'actions');
+  assert.ok(osdEdge.kinds.some(k => /8 actions/.test(k.label)),
+    'all 8 onscreen-text actions counted');
+  // Hub surface inventories — the details panel lists them per hub.
+  assert.ok(Array.isArray(graph.surfaces?.overlay) && graph.surfaces.overlay.length > 0,
+    'overlay surface inventory present');
+  assert.ok(graph.surfaces.overlay.some(s => s.owner === 'stopwatch' && s.kind === 'page'),
+    'stopwatch OBS page inventoried');
+  assert.ok(Array.isArray(graph.surfaces?.dashboard) && graph.surfaces.dashboard.length > 0,
+    'dashboard action inventory present');
+  assert.ok(graph.surfaces.dashboard.some(s => s.owner === 'timer' && s.kind === 'action'),
+    'timer actions inventoried');
   // Every plugin node reports its relationship total (degree) and a
   // labelled relation list summing to the same number.
   for (const p of graph.plugins) {
@@ -485,6 +512,41 @@ test('observed price survives a restart (powerup-price.json)', () => {
   // file; the last in-memory observation doesn't matter after this point.
   fresh._resetForTests();
   powerupPrice._resetForTests();
+});
+
+test('registries expose owner tags for the map: sections + actions', () => {
+  // registerSection stores the source (defaults to the section id) and
+  // listSections() projects it back out; registerAction stores the owner
+  // and listActions() projects it back out. The map's overlay/dashboard
+  // edges are only as trustworthy as these two pass-throughs.
+  const os = require(path.join(ROOT, 'src/overlay-server'));
+  os.registerSection('map-test-section', {
+    title: 'Map Test', order: 99,
+    render: (function render() { return ''; }).toString(),
+  });
+  os.registerSection('map-test-owned', {
+    title: 'Map Test Owned', order: 99,
+    render: (function render() { return ''; }).toString(),
+    source: 'sfx',   // deliberately different from the id
+  });
+  const sections = os.listSections();
+  const plain  = sections.find(s => s.id === 'map-test-section');
+  const owned  = sections.find(s => s.id === 'map-test-owned');
+  assert.ok(plain && plain.source === 'map-test-section', 'source defaults to the section id');
+  assert.ok(owned && owned.source === 'sfx', 'explicit source wins over the id');
+
+  const actions = require(path.join(ROOT, 'src/dashboard/actions'));
+  actions.registerAction('map-test-action', async () => ({ ok: true }), 'map-test-plugin');
+  actions.registerAction('map-test-legacy', async () => ({ ok: true })); // no owner (core)
+  const list = actions.listActions();
+  assert.ok(list.some(a => a.name === 'map-test-action' && a.owner === 'map-test-plugin'),
+    'owner pass-through');
+  assert.ok(list.some(a => a.name === 'map-test-legacy' && a.owner === null),
+    'core registration stays ownerless');
+
+  // _handlers() keeps the raw fn map for existing tests.
+  const handler = actions._handlers().get('map-test-action');
+  assert.strictEqual(typeof handler, 'function', '_handlers() still yields fns');
 });
 
 // ── restore ─────────────────────────────────────────────────────────────────

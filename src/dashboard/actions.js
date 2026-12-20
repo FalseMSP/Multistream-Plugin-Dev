@@ -2,10 +2,10 @@
 
 /**
  * Named dashboard action registry.
- * ────────────────────────────────────────────────────────────────────────────
+ *
  * Plugins that want their own dashboard buttons (e.g. the stream-title
  * plugin's "Apply" button) register an action handler here via
- * registerAction(name, handler). The dashboard's POST /dashboard/action
+ * registerAction(name, handler, owner). The dashboard's POST /dashboard/action
  * route dispatches the action by name.
  *
  * Handler signature: async (body) => object
@@ -14,22 +14,24 @@
 
 const log = require('../logger');
 
-/** Handlers registered by plugins for named dashboard actions */
+/** name → { handler, owner } — owner tags the registering plugin for the map. */
 const _actionHandlers = new Map();
 
 /**
  * Register a handler for a named action dispatched from a dashboard widget.
  *
- * The handler receives the full parsed request body and should return
- * a plain object; that object is JSON-serialised and sent back to the
- * browser as the response.
- *
  * @param {string}   name     Action name (e.g. 'set-stream-info')
  * @param {Function} handler  async (body) => object
+ * @param {string}   [owner]  plugin id registering the action (for the map)
  */
-function registerAction(name, handler) {
-  _actionHandlers.set(name, handler);
-  log.info(`[dashboard] Action registered: ${name}`);
+function registerAction(name, handler, owner) {
+  _actionHandlers.set(name, { handler, owner: owner ?? null });
+  log.info(`[dashboard] Action registered: ${name}${owner ? ` (by ${owner})` : ''}`);
+}
+
+/** Every registered action as [{ name, owner }] — the plugin map's dashboard edges. */
+function listActions() {
+  return [..._actionHandlers.entries()].map(([name, a]) => ({ name, owner: a.owner }));
 }
 
 /**
@@ -48,13 +50,13 @@ async function handleAction(req, res) {
   if (!action) {
     result = { ok: false, error: 'Missing required field: action' };
   } else {
-    const handler = _actionHandlers.get(action);
-    if (!handler) {
+    const entry = _actionHandlers.get(action);
+    if (!entry?.handler) {
       result = { ok: false, error: `No handler registered for action: ${action}` };
       log.warn(`[dashboard] /action — unknown action: ${action}`);
     } else {
       try {
-        result = await handler(body);
+        result = await entry.handler(body);
         log.info(`[dashboard] /action "${action}" → ok`);
       } catch (err) {
         result = { ok: false, error: err.message };
@@ -69,11 +71,14 @@ async function handleAction(req, res) {
 
 /** Introspection for tests: the live action-name → handler map. */
 function _handlers() {
-  return _actionHandlers;
+  const out = new Map();
+  for (const [name, a] of _actionHandlers) out.set(name, a.handler);
+  return out;
 }
 
 module.exports = {
   _handlers,
   registerAction,
   handleAction,
+  listActions,
 };
