@@ -192,6 +192,11 @@ function _buildGraph() {
     knobs:  pluginCfg.list(),
     commands,
     surfaces,
+    // Gradient colors (user-colors): the grantable catalog + the live grant
+    // list for the user-colors details panel. Degrades to empty when
+    // user-colors isn't loaded (early boot / plugin disabled).
+    gradients:     _tryRequireUserColors()?.getGradients() ?? [],
+    grantedColors: _tryRequireUserColors()?.listGrantedColors() ?? [],
     stats: {
       enabled:   list.filter(p => p.enabled).length,
       total:     list.length,
@@ -284,8 +289,41 @@ function init() {
     return result;
   }, 'plugin-map');
 
+  // Gradient color grants (user-colors): the plugin map's user-colors panel
+  // is the ONLY assignment path — gradient colors are streamer-gifted, never
+  // settable from chat. Body: { username, gradient } / { username }.
+  registerAction('grant-gradient', async (body) => {
+    const { username, gradient } = body ?? {};
+    if (!username || !gradient) return { ok: false, error: 'Missing username/gradient' };
+    const userColors = _tryRequireUserColors();
+    if (!userColors) return { ok: false, error: 'user-colors plugin unavailable' };
+    const ok = userColors.setGrantedColor(username, gradient);
+    if (!ok) return { ok: false, error: `Unknown gradient: ${gradient}` };
+    _push(); // refresh the panel's granted list over SSE
+    return { ok: true, username: String(username).toLowerCase(), gradient };
+  }, 'plugin-map');
+
+  registerAction('revoke-gradient', async (body) => {
+    const { username } = body ?? {};
+    if (!username) return { ok: false, error: 'Missing username' };
+    const userColors = _tryRequireUserColors();
+    if (!userColors) return { ok: false, error: 'user-colors plugin unavailable' };
+    const ok = userColors.clearGrantedColor(username);
+    if (!ok) return { ok: false, error: `${username} has no granted gradient` };
+    _push();
+    return { ok: true, username: String(username).toLowerCase() };
+  }, 'plugin-map');
+
   _push();
   log.info('[plugin-map] Loaded — fullscreen map data streaming over SSE; header button opens it.');
+}
+
+/** user-colors via require cache (it may not be loaded in early boot). */
+function _tryRequireUserColors() {
+  try {
+    const mod = require('../user-colors');
+    return typeof mod.setGrantedColor === 'function' ? mod : null;
+  } catch { return null; }
 }
 
 module.exports = {

@@ -25,8 +25,33 @@ const { addRoute, registerSection, updateSection, broadcastEvent, registerOverla
 const dashboard = require('../../dashboard');
 const bannedUsers = require('../../banned-users');
 const log   = require('../../logger');
+const userColors = require('../user-colors');
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { buildSegments } = require('../../chat-emotes');
+
+// Granted-gradient support for the serialized section renderers:
+// browser-side code can't require user-colors, so the 'grad:<name>' → stops
+// map travels INSIDE the render source. RENDER_GRADS is the exact statement
+// to paste into each renderer (function-scoped `var`, no interpolation in
+// the fn body needed — the paste happens on the .toString() output). A
+// frozen snapshot at require time is correct: the gradient table is code,
+// not runtime state.
+const GRADS_JSON = JSON.stringify(
+  Object.fromEntries(userColors.getGradients().map(g => [g.name, g.stops]))
+);
+const RENDER_GRADS = `var GRADS = ${GRADS_JSON};`;
+
+/** The gradCss helper source pasted into serialized renderers.
+ *  Unknown sentinels fall back to neutral #aaa — a 'grad:<name>' string must
+ *  never leak into a CSS color (invalid → browser drops it → no color). */
+const RENDER_GRADCSS = `function gradCss(c) {
+  if (typeof c !== 'string' || c.slice(0, 5) !== 'grad:') return null;
+  var stops = GRADS[c.slice(5).toLowerCase()];
+  if (!stops) return 'color:#aaa';
+  return 'background:linear-gradient(90deg,' + stops.join(',') + ');' +
+    'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
+    '-webkit-text-fill-color:transparent;animation:grad-color-slide 6s linear infinite';
+}`;
 
 // queue is injected via init(context) — see init() below.
 
@@ -231,12 +256,18 @@ for (const platform of ['youtube', 'twitch']) {
       }
       // Username: rainbow for paid supers (#29) and T3 "!color rainbow"
       // (#27) — same gradient as the overlay pages; plain colour otherwise.
+      // Granted gradient colors ('grad:<name>', gifted via the plugin map)
+      // render through the same clip+slide treatment; gradCss + its GRADS
+      // table are pasted into this serialized source at registration time
+      // (browser-side code can't require user-colors).
       function nameStyle(m) {
         if (m.paid || m.color === 'rainbow') {
           return 'background:linear-gradient(90deg,#ff5f6d,#ffc371,#7ee8a2,#7ec8ff,#b084ff,#ff5f6d);' +
             'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
             '-webkit-text-fill-color:transparent;animation:paid-rainbow-slide 3s linear infinite';
         }
+        var gcss = gradCss(m.color);
+        if (gcss) return gcss;
         return 'color:' + (m.color || '#aaa');
       }
       const last = data?.messages?.slice(-3) ?? [];
@@ -250,6 +281,12 @@ for (const platform of ['youtube', 'twitch']) {
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
     }).toString(),
   };
+  // Paste the granted-gradient helpers into the serialized source, right
+  // after the opening brace so they're in scope for the name style helper.
+  widgetOpts.render = widgetOpts.render.replace(
+    'function render(data, el, esc, { badge }) {',
+    'function render(data, el, esc, { badge }) {\n' + RENDER_GRADS + '\n' + RENDER_GRADCSS
+  );
   registerSection(`chat-overlay-${platform}`, { ...widgetOpts, source: 'zchat-overlay' });
   dashboard.registerWidget(`chat-overlay-${platform}`, widgetOpts);
   updateSection(`chat-overlay-${platform}`, { messages: [], showLevels: _showLevels });
@@ -299,12 +336,16 @@ const combinedOpts = {
       }
       // Username: rainbow for paid supers (#29) and T3 "!color rainbow"
       // (#27) — same gradient as the overlay pages; plain colour otherwise.
+      // Granted gradients ('grad:<name>') render through gradCss() too —
+      // helpers pasted into the serialized source below (browser-side).
       function nameStyle(m) {
         if (m.paid || m.color === 'rainbow') {
           return 'background:linear-gradient(90deg,#ff5f6d,#ffc371,#7ee8a2,#7ec8ff,#b084ff,#ff5f6d);' +
             'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
             '-webkit-text-fill-color:transparent;animation:paid-rainbow-slide 3s linear infinite';
         }
+        var gcss = gradCss(m.color);
+        if (gcss) return gcss;
         return 'color:' + (m.color || '#aaa');
       }
       const last = data?.messages?.slice(-3) ?? [];
@@ -318,6 +359,11 @@ const combinedOpts = {
       ).join('') + '<div style="margin-top:6px;font-size:10px;color:#5a5a6a">Full feed → chat column →</div>';
     }).toString(),
 };
+// Paste granted-gradient helpers into the serialized combined renderer too.
+combinedOpts.render = combinedOpts.render.replace(
+  'function render(data, el, esc, { badge }) {',
+  'function render(data, el, esc, { badge }) {\n' + RENDER_GRADS + '\n' + RENDER_GRADCSS
+);
 registerSection('chat-overlay-combined', { ...combinedOpts, source: 'zchat-overlay' });
 dashboard.registerWidget('chat-overlay-combined', combinedOpts);
 updateSection('chat-overlay-combined', { messages: [], showLevels: _showLevels });
@@ -456,6 +502,21 @@ function buildPage(mode) {
     to   { background-position: 300% 0%; }
   }
 
+  /* Granted gradient name colors ('grad:<name>' sentinels from user-colors,
+     streamer-gifted via the plugin map): the per-gradient background + clip
+     arrive inline from gradCss(); this class supplies the shared pace and
+     keyframes (the .username base shadow would render through the
+     gradient-clipped glyphs, so it's cleared inline — same reason as
+     paid-rainbow's text-shadow: none). */
+  .username.grad-name {
+    color: transparent;
+    animation: grad-color-slide 6s linear infinite;
+  }
+  @keyframes grad-color-slide {
+    from { background-position: 0% 0%; }
+    to   { background-position: 300% 0%; }
+  }
+
   /* Tier-2+ members (issue #28): no row tint on the overlay — the red
      highlight washed out the animated rainbow usernames (paid supers +
      T3 !color rainbow) in the combined feed. The dashboard chat column
@@ -503,6 +564,19 @@ function buildPage(mode) {
   // Level-badge toggle (/overlay-levels). Boot default baked in; every
   // section payload carries the current value so this flips live.
   var SHOW_LEVELS = ${_showLevels};
+  // Granted gradient colors ('grad:<name>', streamer-gifted): the gradient
+  // table is baked into the page source at build time — the browser has no
+  // access to user-colors' module.
+  var GRADS = ${GRADS_JSON};
+  function gradCss(c) {
+    if (typeof c !== 'string' || c.slice(0, 5) !== 'grad:') return null;
+    var stops = GRADS[c.slice(5).toLowerCase()];
+    if (!stops) return 'color:#aaa'; // unknown sentinel → neutral, never leak
+    return 'background:linear-gradient(90deg,' + stops.join(',') + ');' +
+      'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
+      '-webkit-text-fill-color:transparent;text-shadow:none;' +
+      'animation:grad-color-slide 6s linear infinite';
+  }
 
   // Track message IDs we have already processed in this session
   var processedIds = {};
@@ -573,11 +647,17 @@ function buildPage(mode) {
     var nameEl = document.createElement('span');
     nameEl.className = 'username';
     // Paid messages (issue #29) and "!color rainbow" T3 supporters (#27):
-    // animated rainbow gradient on the username.
+    // animated rainbow gradient on the username. Granted gradient colors
+    // ('grad:<name>', streamer-gifted via the plugin map) get the same
+    // clip+slide treatment; the stops live in window.GRADS (injected into
+    // the page source at build time).
     var rainbow = msg.paid || msg.color === 'rainbow';
     if (rainbow) nameEl.classList.add('paid-rainbow');
+    var gcss = (!rainbow && typeof msg.color === 'string' && msg.color.slice(0, 5) === 'grad:')
+      ? gradCss(msg.color) : null;
+    if (gcss) { nameEl.className = 'username grad-name'; nameEl.style.cssText = gcss; }
     var nameColor = msg.color || (COMBINED ? (ACCENTS[msg.platform] || '#ffffff') : null);
-    if (nameColor && nameColor !== 'rainbow' && !rainbow) {
+    if (nameColor && nameColor !== 'rainbow' && !rainbow && !gcss) {
       nameEl.style.color = nameColor;
       nameEl.style.textShadow = '0 0 8px ' + nameColor + '88, 0 1px 3px rgba(0,0,0,0.9)';
     }

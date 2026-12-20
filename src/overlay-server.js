@@ -785,6 +785,14 @@ const _SECTION_CSS = `
     to   { opacity: 1; transform: translateY(0); }
   }
 
+  /* Granted gradient name colors (user-colors 'grad:<name>' sentinels, set
+     via the plugin map): sections inline the per-gradient background and
+     reference this shared slide, same 300%-loop model as the rainbow. */
+  @keyframes grad-color-slide {
+    from { background-position: 0% 0%; }
+    to   { background-position: 300% 0%; }
+  }
+
   .entry-pos {
     font-family: 'JetBrains Mono', monospace;
     font-size: 11px;

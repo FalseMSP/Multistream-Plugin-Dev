@@ -375,6 +375,29 @@ moderation modals and XP admin all keep working through the core
 dispatcher, exactly as the issue asked ("disabling discord wouldn't cause
 any issues" while "discord / commands still work").
 
+### Gradient name colors (broadcaster-granted)
+
+Ten new **animated gradient name colors** — `sunset`, `aurora`, `candy`,
+`lagoon`, `ember`, `galaxy`, `neon`, `royal`, `toxic`, `frost` — join the
+solid palette as **streamer-gifted perks**. They are deliberately absent
+from the public `!color` list: the only way a viewer gets one is the
+**plugin map's user-colors panel** (fullscreen map → click the
+`user-colors` node → *Gradient colors*), where the streamer types a
+username, picks a gradient and gifts it — or revokes it with one click.
+`!color <gradient-name>` answers "only the streamer can gift it!", so chat
+learns the perk exists but can't self-serve.
+
+Under the hood they reuse the proven `rainbow` sentinel model: a stored
+color of the form `grad:<name>` (source `'granted'`, persisted in
+`colors.json`) renders on every surface — OBS chat overlay pages + mosaic
+sections, dashboard chat column, and the moderation modal's color chip —
+through a shared `background-clip:text` + 300% slide treatment with
+per-gradient stop lists. Every stop was contrast-checked against the OBS
+dark background (all ≥4.3:1, past AA large-text). Grants outrank
+Twitch-native colors exactly like `!color` picks, survive restarts, and a
+grant naming a since-renamed gradient degrades to a fresh default instead
+of rendering the literal string.
+
 ### Twitch-native default colors (issue #48)
 
 Twitch viewers now **default to the color they set on Twitch**: the first

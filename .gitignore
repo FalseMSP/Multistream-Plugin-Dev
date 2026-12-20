@@ -1,4 +1,6 @@
 .env
+# Cline test stuff, I don't want to leak my API keys by accident or smth
+.clinerules
 src/plugins/zfirst-time-chatter/seen.json
 src/plugins/zfirst-time-chatter/session.json
 package-lock.json

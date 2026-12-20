@@ -74,6 +74,17 @@ function buildDashboardPage() {
   // plugin reload/restart, which reloads this page too).
   const overlayPagesMeta = require('../../overlay-server').listOverlayPages();
 
+  // Granted gradient name colors (user-colors 'grad:<name>' sentinels, set
+  // via the plugin map): bake the gradient table into the page so the chat
+  // column can project them browser-side. Degrades to an empty table if
+  // user-colors isn't loaded (early test boot).
+  let gradientTable = {};
+  try {
+    gradientTable = Object.fromEntries(
+      require('../../plugins/user-colors').getGradients().map(g => [g.name, g.stops])
+    );
+  } catch { /* user-colors not loaded yet */ }
+
   // Replacement fields (issue #44 follow-up): the full $field registry goes
   // into the page so the GLOBAL $-autocomplete (every text field) can offer
   // exactly what the server resolves. listFields() is read at page build —
@@ -330,6 +341,19 @@ function buildDashboardPage() {
     animation: paid-rainbow-slide 3s linear infinite;
   }
   @keyframes paid-rainbow-slide {
+    from { background-position: 0% 0%; }
+    to   { background-position: 300% 0%; }
+  }
+  /* Granted gradient name colors (user-colors 'grad:<name>' sentinels,
+     streamer-gifted via the plugin map): per-gradient background arrives
+     inline from __pmGradCss(); this class only sets transparent glyph fill
+     (background-clip:text paints them) and the shared slide pace. */
+  .chat-username.grad-name {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: grad-color-slide 6s linear infinite;
+  }
+  @keyframes grad-color-slide {
     from { background-position: 0% 0%; }
     to   { background-position: 300% 0%; }
   }
@@ -854,6 +878,23 @@ function buildDashboardPage() {
   .pmfs-d-knob-desc { font-size: 10px; color: var(--muted); margin-top: 3px; }
   .pmfs-d-knob-saved { font-size: 10px; color: #4caf50; margin-top: 3px; }
   .pmfs-d-knob-err { font-size: 10px; color: #e53935; margin-top: 3px; }
+
+  /* Gradient colors panel (user-colors node — streamer-gifted name colors). */
+  .pmfs-d-grad-note { font-size: 10px; color: var(--muted); margin: 2px 0 8px; }
+  .pmfs-d-grad-grant { display: flex; gap: 6px; margin-bottom: 10px; }
+  .pmfs-d-grad-grant input { flex: 1 1 auto; min-width: 0; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 12px; padding: 5px 8px; outline: none; font-family: var(--mono); }
+  .pmfs-d-grad-grant select { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); font-size: 12px; padding: 5px 6px; outline: none; font-family: var(--mono); max-width: 110px; }
+  .pmfs-d-grad-grant button { background: var(--accent); border: none; border-radius: 4px; color: #fff; font-size: 11px; font-weight: 600; padding: 5px 12px; cursor: pointer; }
+  .pmfs-d-grad-grant button:active { transform: translateY(1px); }
+  .pmfs-d-grad-list { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; }
+  .pmfs-d-grad-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px dashed var(--border); }
+  .pmfs-d-grad-name { font-size: 12px; font-weight: 700; }
+  .pmfs-d-grad-title { flex: 1; font-size: 10px; color: var(--muted); font-family: var(--mono); }
+  .pmfs-d-grad-revoke { background: none; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); cursor: pointer; font-size: 10px; padding: 2px 7px; }
+  .pmfs-d-grad-revoke:hover { color: #e53935; border-color: #e53935; }
+  .pmfs-d-grad-msg { font-size: 10px; color: var(--muted); margin-top: 6px; min-height: 12px; }
+  .pmfs-d-grad-ok { color: #4caf50; }
+  .pmfs-d-grad-err { color: #e53935; }
   @media (max-width: 900px) { .pmfs-details { width: 260px; } .pmfs-filter { width: 130px; } }
   @media (max-width: 640px) { .pmfs-body { flex-direction: column; } .pmfs-details { width: auto; max-height: 45%; border-left: none; border-top: 1px solid var(--border); } }
 
@@ -1242,6 +1283,20 @@ function buildDashboardPage() {
   const CHAT_COMMANDS = ${_safeJsonLiteral(chatCommandsMeta)};
   // Issue #42 — every declared standalone OBS page (registerOverlayPage()).
   const OVERLAY_PAGES = ${_safeJsonLiteral(overlayPagesMeta)};
+  // Granted gradient name colors (user-colors): the 'grad:<name>' → stops
+  // table baked in at page-build time, projected onto usernames by the chat
+  // column via __pmGradCss().
+  const GRADIENT_TABLE = ${_safeJsonLiteral(gradientTable)};
+  window.__pmGrads = GRADIENT_TABLE;
+  window.__pmGradCss = function (c) {
+    if (typeof c !== 'string' || c.slice(0, 5) !== 'grad:') return null;
+    const stops = GRADIENT_TABLE[c.slice(5).toLowerCase()];
+    if (!stops) return 'color:#aaa'; // unknown sentinel → neutral, never leak
+    return 'background:linear-gradient(90deg,' + stops.join(',') + ');' +
+      'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
+      '-webkit-text-fill-color:transparent;text-shadow:none;' +
+      'animation:grad-color-slide 6s linear infinite';
+  };
   // Replacement fields (issue #44 follow-up) — the $-autocomplete list for
   // EVERY text field on the page. Consumed by the global acInit() below.
   const REPLACEMENT_FIELDS = ${_safeJsonLiteral(replacementFieldList)};
@@ -2009,7 +2064,13 @@ ${collisionBrowserJs()}
     // their permanent colour — same animated gradient, any message.
     const rainbow = msg.paid || msg.color === 'rainbow';
     if (rainbow) nameBtn.classList.add('paid-rainbow');
-    const nameColor = rainbow ? null : (msg.firstTimer
+    // Granted gradient ('grad:<name>', streamer-gifted via the plugin map):
+    // same clip+slide treatment; stops come from window.__pmGrads (baked
+    // into the page source from user-colors at build time).
+    const gcss = (!rainbow && typeof msg.color === 'string' && msg.color.slice(0, 5) === 'grad:')
+      ? __pmGradCss(msg.color) : null;
+    if (gcss) { nameBtn.classList.add('grad-name'); nameBtn.style.cssText = gcss; }
+    const nameColor = rainbow || gcss ? null : (msg.firstTimer
       ? '#b084ff'
       : (msg.firstThisStream
         ? '#ffab5e'
@@ -2901,8 +2962,86 @@ ${collisionBrowserJs()}
       html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Config knobs</div><div class="pmfs-details-empty">No editable knobs.</div></div>';
     }
 
+    // ── Gradient colors panel (user-colors only) ──
+    // The broadcaster-facing management interface for granted gradient name
+    // colors: gift any listed gradient to a viewer, see who holds what, and
+    // revoke. Lives here — the dashboard is password-gated, so gradient
+    // colors stay streamer-controlled (never settable via chat).
+    if (id === 'user-colors' && pmGraph.gradients) {
+      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Gradient colors</div>';
+      html += '<div class="pmfs-d-grad-note">Gift-only animated name colors — not settable via !color.</div>';
+      // Grant row: username + gradient dropdown + gift button.
+      html += '<div class="pmfs-d-grad-grant">' +
+        '<input type="text" id="pmfs-grad-user" placeholder="username" autocomplete="off">' +
+        '<select id="pmfs-grad-pick">';
+      for (const g of pmGraph.gradients) {
+        html += '<option value="' + esc(g.name) + '">' + esc(g.title) + '</option>';
+      }
+      html += '</select>' +
+        '<button id="pmfs-grad-gift">Gift</button>' +
+        '</div>';
+      // Live grant list (refreshed on every SSE graph update).
+      const granted = pmGraph.grantedColors ?? [];
+      if (granted.length) {
+        html += '<div class="pmfs-d-grad-list">';
+        for (const gc of granted) {
+          const css = __pmGradCss('grad:' + gc.gradient);
+          html += '<div class="pmfs-d-grad-row"><span class="pmfs-d-grad-name" style="' + esc(css) + '">' +
+            esc(gc.username) + '</span><span class="pmfs-d-grad-title">' + esc(gc.title) + '</span>' +
+            '<button class="pmfs-d-grad-revoke" data-user="' + esc(gc.username) + '">✕</button></div>';
+        }
+        html += '</div>';
+      } else {
+        html += '<div class="pmfs-details-empty">No gradient colors granted yet.</div>';
+      }
+      html += '<div class="pmfs-d-grad-msg" id="pmfs-grad-msg"></div>';
+      html += '</div>';
+    }
+
     pmfsDetails.innerHTML = html;
     pmApplyDim(); // highlight only — the graph stays put
+
+    // Gradient panel wiring (user-colors node): gift + revoke dispatch the
+    // plugin-map actions; the SSE graph refresh re-renders the panel with
+    // the new granted list.
+    if (id === 'user-colors' && pmGraph.gradients) {
+      const msg = document.getElementById('pmfs-grad-msg');
+      const gift = document.getElementById('pmfs-grad-gift');
+      gift.addEventListener('click', async () => {
+        const username = document.getElementById('pmfs-grad-user').value.trim();
+        const gradient = document.getElementById('pmfs-grad-pick').value;
+        msg.className = 'pmfs-d-grad-msg'; msg.textContent = 'granting…';
+        try {
+          const resp = await fetch('/dashboard/action', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'grant-gradient', username, gradient }),
+          });
+          const result = await resp.json();
+          if (!result.ok) throw new Error(result.error || 'grant failed');
+          msg.className = 'pmfs-d-grad-msg pmfs-d-grad-ok';
+          msg.textContent = 'granted ✓ — their name renders with ' + gradient + ' now';
+        } catch (e) {
+          msg.className = 'pmfs-d-grad-msg pmfs-d-grad-err'; msg.textContent = e.message;
+        }
+      });
+      pmfsDetails.querySelectorAll('.pmfs-d-grad-revoke').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const username = btn.getAttribute('data-user');
+          msg.className = 'pmfs-d-grad-msg'; msg.textContent = 'revoking…';
+          try {
+            const resp = await fetch('/dashboard/action', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'revoke-gradient', username }),
+            });
+            const result = await resp.json();
+            if (!result.ok) throw new Error(result.error || 'revoke failed');
+            msg.className = 'pmfs-d-grad-msg pmfs-d-grad-ok'; msg.textContent = 'revoked ✓';
+          } catch (e) {
+            msg.className = 'pmfs-d-grad-msg pmfs-d-grad-err'; msg.textContent = e.message;
+          }
+        });
+      });
+    }
 
     const tgl = document.getElementById('pmfs-d-toggle');
     if (tgl) tgl.addEventListener('click', async () => {
@@ -3246,9 +3385,20 @@ ${collisionBrowserJs()}
     // ── Chips: chat color + badges (one scannable row) ──
     const chips = [];
     if (d.color) {
-      chips.push('<span class="mod-info-chip" style="color:' + esc2(d.color) +
-        ';border-color:' + esc2(d.color) + '">' + esc2(d.color) +
-        (d.color === 'rainbow' ? ' 🌈' : '') + '</span>');
+      // Granted gradient ('grad:<name>'): project it the same way the chat
+      // column does, so the chip previews what the name actually looks like
+      // instead of leaking the sentinel string into a CSS color.
+      const chipGrad = (typeof d.color === 'string' && d.color.slice(0, 5) === 'grad:')
+        ? window.__pmGradCss(d.color) : null;
+      if (chipGrad) {
+        const gName = d.color.slice(5);
+        chips.push('<span class="mod-info-chip grad-name" style="' + esc2(chipGrad) + '">' +
+          esc2(gName) + ' gradient</span>');
+      } else {
+        chips.push('<span class="mod-info-chip" style="color:' + esc2(d.color) +
+          ';border-color:' + esc2(d.color) + '">' + esc2(d.color) +
+          (d.color === 'rainbow' ? ' 🌈' : '') + '</span>');
+      }
     }
     if (d.badges && d.badges.length) {
       for (const b of d.badges) {

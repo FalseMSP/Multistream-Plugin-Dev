@@ -758,6 +758,203 @@ test('discord-reminder reads pools from the editor (falls back to constants)', (
 // Patch-wide regression: the onscreen-text overlay still renders (edit/cond
 // did not break the payload contract the overlay page consumes)
 // ─────────────────────────────────────────────────────────────────────────────
+console.log('── gradients: broadcaster-granted animated name colors ──');
+//
+// Ten preset gradients (sunset/aurora/candy/lagoon/ember/galaxy/neon/royal/
+// toxic/frost) stored as 'grad:<name>' sentinels with a 'granted' source.
+// NOT in the public palette and NOT settable via !color — the only
+// assignment paths are the plugin map's panel (dashboard actions) and the
+// public API below. Renders on every surface via the same clip+slide model
+// as the rainbow sentinel.
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('the gradient catalog exists with saturated, loopable stops', () => {
+  const colors = fresh('../src/plugins/user-colors');
+  colors._resetForTest();
+  const grads = colors.getGradients();
+  assert.strictEqual(grads.length, 10, 'ten preset gradients');
+  const names = grads.map(g => g.name);
+  for (const expect of ['sunset', 'aurora', 'candy', 'lagoon', 'ember', 'galaxy', 'neon', 'royal', 'toxic', 'frost']) {
+    assert.ok(names.includes(expect), `gradient "${expect}" present`);
+  }
+  for (const g of grads) {
+    assert.ok(g.stops.length >= 3, `${g.name}: at least three stops`);
+    assert.ok(g.stops.every(s => /^#[0-9a-f]{6}$/i.test(s)), `${g.name}: hex stops`);
+    // First stop repeated last → the 300% background slide loops seamlessly.
+    assert.strictEqual(g.stops[0], g.stops[g.stops.length - 1], `${g.name}: loop-capped`);
+  }
+  // The public palette the !color command lists must NOT leak gradients.
+  const palette = colors.getPalette().map(c => c.name);
+  for (const g of grads) {
+    assert.ok(!palette.includes(g.name), `"${g.name}" is not in the public palette`);
+  }
+});
+
+test('grants persist, resolve above native colors, and clear cleanly', () => {
+  const colors = fresh('../src/plugins/user-colors');
+  colors._resetForTest();
+  // Grant accepts the bare name or the full sentinel, any casing.
+  assert.ok(colors.setGrantedColor('GiftedFan', 'Sunset'), 'grant by name');
+  assert.ok(colors.setGrantedColor('secondfan', 'grad:AURORA'), 'grant by sentinel');
+  assert.strictEqual(colors.getColor('giftedfan'), 'grad:sunset', 'stored as sentinel');
+  assert.ok(colors.isGradientColor(colors.getColor('giftedfan')), 'isGradientColor flags it');
+  // A grant outranks a Twitch-native color (the streamer's word wins)…
+  assert.strictEqual(colors.resolveColor('GiftedFan', '#FF0000', 'twitch'), 'grad:sunset',
+    'granted beats native');
+  // …and the live grant list carries stops for the map panel preview.
+  const granted = colors.listGrantedColors();
+  assert.strictEqual(granted.length, 2, 'two grants listed');
+  assert.strictEqual(granted[0].username, 'giftedfan', 'lowercased + sorted');
+  assert.deepStrictEqual(granted[1].stops, colors.getGradients().find(g => g.name === 'aurora').stops,
+    'stops projected for rendering');
+  // Unknown gradient names are refused…
+  assert.ok(!colors.setGrantedColor('X', 'not-a-gradient'), 'unknown gradient refused');
+  // …and revoke only touches granted colors.
+  assert.ok(colors.clearGrantedColor('GIFTEDFAN'), 'revoke accepts any casing');
+  assert.strictEqual(colors.getColor('giftedfan'), null, 'gone after revoke');
+  assert.ok(!colors.clearGrantedColor('giftedfan'), 'double revoke refused');
+  assert.ok(!colors.clearGrantedColor('secondfan'.slice(0, 0) + 'plainjoe'), 'never-granted user refused');
+  // secondfan's grant survives (revoke was surgical, not a wipe).
+  assert.strictEqual(colors.getColor('secondfan'), 'grad:aurora', 'other grants untouched');
+  colors._resetForTest();
+});
+
+test('granted sentinels survive a colors.json reload', () => {
+  const fs   = require('fs');
+  const path = require('path');
+  const file = path.resolve(__dirname, '../src/plugins/user-colors/colors.json');
+  const backup = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  try {
+    fs.writeFileSync(file, JSON.stringify({
+      oldfriend:  { color: '#FF4500', source: 'chosen' },
+      giftedfan:  { color: 'grad:sunset', source: 'granted' },
+      stalefan:   { color: 'grad:renamed-away', source: 'granted' },
+    }, null, 2));
+    const colors = fresh('../src/plugins/user-colors');
+    colors.init(); // loads from disk
+    assert.strictEqual(colors.getColor('giftedfan'), 'grad:sunset', 'grant reloaded');
+    assert.strictEqual(colors.resolveColor('GiftedFan', '#0000FF', 'twitch'), 'grad:sunset',
+      'reloaded grant still outranks native');
+    assert.strictEqual(colors.getColor('oldfriend'), '#FF4500', 'plain colors unaffected');
+    // A sentinel naming a gradient that no longer exists degrades to a
+    // fresh default instead of rendering the literal string.
+    assert.strictEqual(colors.getColor('stalefan'), null, 'stale grant dropped on load');
+    const freshPick = colors.resolveColor('stalefan', '', 'youtube');
+    assert.ok(/^#[0-9A-F]{6}$/.test(freshPick), 'stale grant falls back to a palette default');
+  } finally {
+    if (backup !== null) fs.writeFileSync(file, backup);
+    else fs.rmSync(file, { force: true });
+  }
+});
+
+test('!color cannot grant gradients — chat denial names it streamer-gifted', () => {
+  const colors = fresh('../src/plugins/user-colors');
+  colors._resetForTest();
+  const lines = [];
+  const send = (t) => lines.push(t);
+  // processMessage path: "!color sunset" from a regular viewer.
+  const colors2 = colors;
+  return colors2.processMessage({ platform: 'youtube', username: 'RegularViewer',
+    message: '!color sunset', videoId: 'vid' }).then(() => {
+    // _handleColorCommand fired synchronously inside processMessage; the
+    // reply went through the (unavailable) youtube session — assert on the
+    // registry state instead: NO grant, NO chosen color for that viewer.
+    assert.strictEqual(colors.getColor('regularviewer'), null,
+      'no color granted via chat');
+    assert.strictEqual(colors.listGrantedColors().length, 0, 'grant list stays empty');
+    // The denial text lives in the module source (the reply fn needs a live
+    // chat session, which unit tests don't have).
+    const src = require('fs').readFileSync(
+      require('path').resolve(__dirname, '../src/plugins/user-colors/index.js'), 'utf8');
+    assert.ok(src.includes('only the streamer can gift it'),
+      'the !color denial explains gradients are streamer-gifted');
+    assert.ok(src.includes('granted colors are streamer-gifted'),
+      'the log line calls them granted colors');
+  });
+});
+
+test('renderers project granted gradients, never leak the sentinel', () => {
+  const colors = fresh('../src/plugins/user-colors');
+  colors._resetForTest();
+  // The CSS projection every render surface shares.
+  const css = colors.gradientCss('grad:sunset');
+  assert.ok(css.background.startsWith('linear-gradient(90deg, #ff5f6d'),
+    'background shorthand from stops');
+  assert.ok(css.clip.includes('background-clip:text'), 'clips to glyphs');
+  assert.ok(css.clip.includes('grad-color-slide'), 'shared slide animation');
+  assert.strictEqual(colors.gradientCss('#FF0000'), null, 'plain hex → null');
+  assert.strictEqual(colors.gradientCss('grad:nope'), null, 'unknown sentinel → null');
+
+  // The zchat section renderers bake the table + gradCss into their
+  // serialized source (browser-side code can't require the module).
+  require('../src/plugins/zchat-overlay');
+  const os = require('../src/overlay-server');
+  for (const id of ['chat-overlay-youtube', 'chat-overlay-combined']) {
+    const meta = os._getSectionMeta(id);
+    assert.ok(meta.render.includes('var GRADS ='), `${id}: table baked in`);
+    assert.ok(meta.render.includes('function gradCss('), `${id}: helper baked in`);
+    assert.ok(meta.render.includes('"sunset"'), `${id}: sunset stops present`);
+    // Compile like the browser does and render a granted message.
+    const fn = new Function('return (' + meta.render + ')')();
+    let html = '';
+    const el = { style: { cssText: '' }, set innerHTML(v) { html = v; }, get innerHTML() { return html; } };
+    fn({ messages: [
+      { username: 'plainjoe', color: '#FF4500', message: 'yo', platform: 'twitch' },
+      { username: 'stale',    color: 'grad:gone', message: 'x', platform: 'youtube' },
+      { username: 'gifted',   color: 'grad:sunset', message: 'hi', platform: 'youtube' },
+    ], showLevels: false }, el, String, { badge: { set textContent(v) {} } });
+    assert.ok(html.includes('background:linear-gradient(90deg,#ff5f6d,#ffc371,#ff5f6d)'),
+      `${id}: granted name renders the animated gradient`);
+    assert.ok(html.includes('animation:grad-color-slide 6s linear infinite'),
+      `${id}: gradient animates`);
+    assert.ok(html.includes('color:#FF4500'), `${id}: plain colors still work`);
+    assert.ok(!html.includes('grad:gone'), `${id}: unknown sentinel never leaks`);
+  }
+
+  // The dashboard page bakes the projection helper for the chat column.
+  const { buildDashboardPage } = require('../src/dashboard/views/dashboard-page');
+  const page = buildDashboardPage();
+  assert.ok(page.includes('window.__pmGradCss'), 'helper baked into the page');
+  assert.ok(page.includes('.chat-username.grad-name'), 'chat column CSS class');
+  assert.ok(page.includes('grad-color-slide'), 'dashboard keyframes present');
+  // The plugin map panel ships the grant/revoke wiring.
+  assert.ok(page.includes('pmfs-grad-gift'), 'gift button present');
+  assert.ok(page.includes("'grant-gradient'"), 'grant action wired');
+  assert.ok(page.includes("'revoke-gradient'"), 'revoke action wired');
+});
+
+test('plugin-map actions grant + revoke gradients through the dashboard', async () => {
+  const pm = fresh('../src/plugins/plugin-map');
+  const colors = fresh('../src/plugins/user-colors');
+  colors._resetForTest();
+  pm.init();
+  const actions = require('../src/dashboard/actions');
+
+  // Grant through the same action the map panel dispatches.
+  const grant = await actions._handlers().get('grant-gradient')({ username: 'MapFriend', gradient: 'neon' });
+  assert.ok(grant.ok, 'action grants');
+  assert.strictEqual(colors.getColor('mapfriend'), 'grad:neon', 'stored via user-colors');
+  const graph = pm._buildGraph();
+  assert.strictEqual(graph.gradients.length, 10, 'graph carries the catalog');
+  assert.strictEqual(graph.grantedColors.length, 1, 'graph carries the live grant');
+  assert.strictEqual(graph.grantedColors[0].gradient, 'neon', 'grant visible to the panel');
+
+  // Validation errors, not throws.
+  const badName = await actions._handlers().get('grant-gradient')({ username: 'X', gradient: 'nope' });
+  assert.ok(!badName.ok && /Unknown gradient/.test(badName.error), 'unknown gradient refused');
+  const missing = await actions._handlers().get('grant-gradient')({ username: 'X' });
+  assert.ok(!missing.ok, 'missing fields refused');
+
+  // Revoke through the panel's other action.
+  const revoke = await actions._handlers().get('revoke-gradient')({ username: 'mapfriend' });
+  assert.ok(revoke.ok, 'revoke works');
+  assert.strictEqual(colors.getColor('mapfriend'), null, 'cleared');
+  const again = await actions._handlers().get('revoke-gradient')({ username: 'mapfriend' });
+  assert.ok(!again.ok, 'revoking a non-grant errors politely');
+  colors._resetForTest();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
 console.log('── regression: onscreen-text overlay payload contract ──');
 
 test('payload keeps the fields the overlay page consumes', () => {

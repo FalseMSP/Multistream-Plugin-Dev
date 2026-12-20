@@ -79,6 +79,66 @@ const PALETTE = [
   { name: 'rainbow',       title: 'Rainbow (T3 supporters only)', hex: 'rainbow' },
 ];
 
+// ─── Gradients (broadcaster-granted colors) ─────────────────────────────────
+//
+// Animated gradient name colors, built on the same sentinel model as
+// 'rainbow': a stored color of the exact form 'grad:<name>' means "render
+// this username with the <name> gradient". NEVER listed in the public
+// palette and NOT settable via !color — the only assignment paths are the
+// plugin map's user-colors panel (a password-gated dashboard surface) and
+// the public API below, so these stay gifts the streamer hands out.
+//
+// Design rules (issue #46's lesson about muted gradients): fully saturated
+// stops, every stop in the 45–70% lightness band so glyphs stay legible on
+// any stream background, first stop repeated last so the 300% slide loops
+// seamlessly, one shared animation pace (6s) across all gradients.
+
+const GRADIENTS = [
+  { name: 'sunset',    title: 'Sunset',     stops: ['#ff5f6d', '#ffc371', '#ff5f6d'] },
+  { name: 'aurora',    title: 'Aurora',     stops: ['#7ee8a2', '#7ec8ff', '#b084ff', '#7ee8a2'] },
+  { name: 'candy',     title: 'Candy',      stops: ['#ff5f9e', '#7ec8ff', '#a2f0ff', '#ff5f9e'] },
+  { name: 'lagoon',    title: 'Lagoon',      stops: ['#22d3ee', '#2dd4bf', '#4ade80', '#22d3ee'] },
+  { name: 'ember',     title: 'Ember',       stops: ['#ffb74d', '#ff7043', '#ef5350', '#ffb74d'] },
+  { name: 'galaxy',    title: 'Galaxy',     stops: ['#7e57ff', '#5b8cff', '#38c7ff', '#7e57ff'] },
+  { name: 'neon',      title: 'Neon',       stops: ['#ff2bd1', '#7ee8a2', '#38c7ff', '#ff2bd1'] },
+  { name: 'royal',     title: 'Royal',      stops: ['#ffd166', '#f4a5ff', '#7e57ff', '#ffd166'] },
+  { name: 'toxic',     title: 'Toxic',      stops: ['#adff2f', '#00e676', '#00e5ff', '#adff2f'] },
+  { name: 'frost',     title: 'Frost',      stops: ['#ffffff', '#a2f0ff', '#7ec8ff', '#ffffff'] },
+];
+
+/** Gradient name (lowercase) → entry. 'grad:<name>' sentinels resolve here. */
+const _gradientsByKey = new Map(GRADIENTS.map(g => [g.name, g]));
+
+const GRAD_PREFIX = 'grad:';
+
+/** Does a stored color string denote a gradient? ('rainbow' is its own thing.) */
+function isGradientColor(color) {
+  return typeof color === 'string' && color.startsWith(GRAD_PREFIX);
+}
+
+/** The gradient entry behind a 'grad:<name>' sentinel, or null. */
+function getGradient(color) {
+  if (!isGradientColor(color)) return null;
+  return _gradientsByKey.get(color.slice(GRAD_PREFIX.length).toLowerCase()) ?? null;
+}
+
+/**
+ * CSS pieces every render surface needs for a gradient username, so each
+ * consumer builds identical markup: `background` is the linear-gradient
+ * shorthand (use verbatim in inline styles / class CSS) and `clip` is the
+ * size+clip+animation suffix that makes the glyphs render THROUGH the
+ * moving gradient. Shared keyframe name: grad-color-slide.
+ */
+function gradientCss(color) {
+  const g = getGradient(color);
+  if (!g) return null;
+  const bg = `linear-gradient(90deg, ${g.stops.join(', ')})`;
+  const clip = 'background-size:300% 100%;-webkit-background-clip:text;background-clip:text;' +
+    '-webkit-text-fill-color:transparent;text-shadow:none;' +
+    'animation:grad-color-slide 6s linear infinite';
+  return { background: bg, clip };
+}
+
 /** Palette name → palette entry, for O(1) lookup. */
 const _paletteByKey = new Map(PALETTE.map(c => [c.name, c]));
 
@@ -127,18 +187,27 @@ function _loadColors() {
     const data = JSON.parse(fs.readFileSync(COLORS_FILE, 'utf8'));
     for (const [username, entry] of Object.entries(data)) {
       if (entry && typeof entry.color === 'string') {
-        const color = entry.color.toLowerCase() === 'rainbow' ? 'rainbow' : entry.color.toUpperCase();
-        // Accept hex colors AND the 'rainbow' sentinel (issue #27): a strict
-        // HEX_RE-only check here silently dropped every saved rainbow on
-        // restart — the viewer lost their T3 perk and resolveColor() then
-        // overwrote it with a random default on the next save. Issue #48
-        // adds the 'native' source (a Twitch-adopted default) — persisted
-        // and reloaded like any other non-chosen default.
-        if (color === 'rainbow' || HEX_RE.test(color)) {
+        // Accept hex colors AND the sentinels (issues #27 / gradients): a
+        // strict HEX_RE-only check here silently dropped every saved rainbow
+        // on restart — the viewer lost their T3 perk and resolveColor() then
+        // overwrote it with a random default on the next save. Gradient
+        // sentinels ('grad:<name>') are normalized lowercase and only kept
+        // when the gradient actually exists, so a renamed/removed gradient
+        // degrades to a fresh default instead of rendering literal text.
+        // Issue #48 adds the 'native' source (a Twitch-adopted default);
+        // gradients add 'granted' (broadcaster-gifted via the plugin map).
+        const raw   = entry.color.trim();
+        const lower = raw.toLowerCase();
+        let color = null;
+        if (lower === 'rainbow') color = 'rainbow';
+        else if (isGradientColor(lower) && getGradient(lower)) color = lower;
+        else if (HEX_RE.test(raw)) color = raw.toUpperCase();
+        if (color) {
           _colors.set(username.toLowerCase(), {
             color,
             source: entry.source === 'chosen' ? 'chosen'
-              : entry.source === 'native' ? 'native' : 'random',
+              : entry.source === 'native' ? 'native'
+              : entry.source === 'granted' ? 'granted' : 'random',
           });
         }
       }
@@ -212,8 +281,11 @@ function resolveColor(username, nativeColor, platform) {
   if (!key) return PALETTE[0].hex;
 
   // 1. A deliberate !color choice always wins — the documented override.
+  //    Gradient grants ('granted' source) sit at the same precedence: a
+  //    gifted color is the streamer's explicit decision, so it also
+  //    overrides the platform-native color exactly like a chosen one.
   const stored = _colors.get(key);
-  if (stored?.source === 'chosen') return stored.color;
+  if (stored?.source === 'chosen' || stored?.source === 'granted') return stored.color;
 
   // 2. Twitch-native color becomes the viewer's sticky default (issue #48).
   //    Twitch messages only: YouTube never sends a color, and an empty tag
@@ -283,6 +355,14 @@ function _handleColorCommand(send, arg, username) {
   const key = _normalizeName(arg);
   const match = _paletteByKey.get(key);
   if (!match) {
+    // Gradient colors ('grad:<name>') are broadcaster-granted only: if the
+    // requested name IS a gradient, the viewer learns it exists but cannot
+    // pick it — only the streamer can gift it via the plugin map.
+    if (_gradientsByKey.has(key)) {
+      log.info(`[user-colors] ${username} asked for gradient "${key}" — granted colors are streamer-gifted`);
+      _sendLine(send, `✨ "${_safeSlice(key, 30)}" is a special gradient — only the streamer can gift it!`);
+      return;
+    }
     _sendLine(send, `❌ Unknown color "${_safeSlice(arg.trim(), 30)}" — !color to see the list`);
     return;
   }
@@ -375,6 +455,56 @@ function setColor(username, colorName) {
   return true;
 }
 
+/**
+ * Grant a viewer a gradient color (broadcaster-gift path — the plugin map's
+ * user-colors panel calls this; no chat command reaches it). Accepts the
+ * gradient name ("sunset") or the full sentinel ("grad:sunset").
+ * @returns {boolean} false if the name is not a gradient
+ */
+function setGrantedColor(username, gradientName) {
+  const key  = String(username ?? '').toLowerCase().trim();
+  const name = _normalizeName(gradientName.replace(/^grad:/, ''));
+  const g    = _gradientsByKey.get(name);
+  if (!key || !g) return false;
+  _colors.set(key, { color: GRAD_PREFIX + g.name, source: 'granted' });
+  _scheduleSave();
+  log.info(`[user-colors] Granted gradient ${g.title} to ${key}`);
+  return true;
+}
+
+/**
+ * Clear a viewer's granted gradient (the map panel's remove button).
+ * @returns {boolean} false if the viewer had no granted color
+ */
+function clearGrantedColor(username) {
+  const key = String(username ?? '').toLowerCase().trim();
+  const cur = _colors.get(key);
+  if (!key || cur?.source !== 'granted') return false;
+  _colors.delete(key); // next resolveColor() assigns a fresh default
+  _scheduleSave();
+  return true;
+}
+
+/** All grantable gradients: [{ name, title, stops }] in table order. */
+function getGradients() {
+  return GRADIENTS.map(g => ({ ...g, stops: [...g.stops] }));
+}
+
+/**
+ * Every viewer currently holding a granted gradient (the map panel's list):
+ * [{ username, gradient, title, stops }] sorted by username.
+ */
+function listGrantedColors() {
+  const out = [];
+  for (const [username, entry] of _colors) {
+    if (entry.source !== 'granted') continue;
+    const g = getGradient(entry.color);
+    if (!g) continue; // renamed gradient — resolveColor drops it on next save
+    out.push({ username, gradient: g.name, title: g.title, stops: [...g.stops] });
+  }
+  return out.sort((a, b) => a.username.localeCompare(b.username));
+}
+
 /** The full palette: [{ name, title, hex }] in Twitch settings order. */
 function getPalette() {
   return PALETTE.map(c => ({ ...c }));
@@ -398,4 +528,19 @@ module.exports = {
   setColor,
   resolveColor,
   getPalette,
+
+  // Gradient colors (broadcaster-granted via the plugin map)
+  setGrantedColor,
+  clearGrantedColor,
+  getGradients,
+  listGrantedColors,
+  isGradientColor,
+  gradientCss,
+  _resetForTest,
 };
+
+/** Test hook: wipe the in-memory table (tests re-init to reload from disk). */
+function _resetForTest() {
+  if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+  _colors.clear();
+}
