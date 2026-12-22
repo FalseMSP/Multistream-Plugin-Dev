@@ -6,7 +6,11 @@
  * Covers both-platform capture, the Nightbot-style shared cooldown (mod
  * bypass included), per-chat reply routing (twitch / youtubeSession /
  * broadcast fallback), and the offline + failure paths — all via the
- * plugin's test hooks, no Helix, no discord.js.
+ * plugin's test hooks, no Helix, no discord.js. The rework (owner report:
+ * "it never returns the link") additionally pins: the link is delivered
+ * IMMEDIATELY from the clip id (no publish polling — a broken getClip path
+ * can no longer swallow it), and failure replies name the actual cause
+ * (missing login / missing clips:edit scope / offline).
  *
  * Run: node test/issues-57.test.js
  */
@@ -35,13 +39,10 @@ async function run() {
 }
 
 // Fresh plugin handle per test (top-level config.register is idempotent-ish
-// but the cooldown state must start clean). Poll cadence tightened to 10 ms
-// so the publish-confirmation loop resolves within the settle window.
+// but the cooldown state must start clean).
 const fresh = () => {
   delete require.cache[require.resolve('../src/plugins/clip')];
-  const plugin = require('../src/plugins/clip');
-  plugin._setPollMsForTest(10);
-  return plugin;
+  return require('../src/plugins/clip');
 };
 
 // ── Stub harness ─────────────────────────────────────────────────────────────
@@ -255,7 +256,7 @@ test('offline stream is refused with a chat line, no Helix call', async () => {
   assert.ok(sent.twitch.some(t => t.includes('not live')), 'chat told the stream is offline');
 });
 
-test('Helix failure surfaces as a chat line (never silent)', async () => {
+test('Helix failure surfaces as a chat line that names the fix (never silent)', async () => {
   const clip = fresh();
   clip._setTwitchForTest({
     async createClip() { throw new Error('Twitch API 401: missing clips:edit scope'); },
@@ -267,8 +268,61 @@ test('Helix failure surfaces as a chat line (never silent)', async () => {
 
   await clip.processMessage({ platform: 'twitch', username: 'alice', message: '!clip', twitchBadges: '' });
   await settle();
+  assert.ok(sent.twitch.some(t => t.includes('twitch_auth.js')),
+    'auth failure tells the operator how to fix it: ' + sent.twitch.join(' | '));
+});
+
+test('unknown Helix failure still surfaces as the generic chat line', async () => {
+  const clip = fresh();
+  clip._setTwitchForTest({
+    async createClip() { throw new Error('Helix blew up'); },
+    async getClip()    { return null; },
+  });
+  clip._setStreamInfoForTest(makeStreamInfoStub(true));
+  const { sent, chatReply } = makeChatReplyStub();
+  clip._setChatReplyForTest(chatReply);
+
+  await clip.processMessage({ platform: 'twitch', username: 'alice', message: '!clip', twitchBadges: '' });
+  await settle();
   assert.ok(sent.twitch.some(t => t.includes('Could not create the clip')),
     'failure message posted to the origin chat');
+});
+
+test('missing broadcaster token points at the one-time login, not a shrug', async () => {
+  const clip = fresh();
+  clip._setTwitchForTest({
+    async createClip() { throw new Error('Missing User OAUTH Token — run twitch-auth.js'); },
+    async getClip()    { return null; },
+  });
+  clip._setStreamInfoForTest(makeStreamInfoStub(true));
+  const { sent, chatReply } = makeChatReplyStub();
+  clip._setChatReplyForTest(chatReply);
+
+  await clip.processMessage({ platform: 'twitch', username: 'alice', message: '!clip', twitchBadges: '' });
+  await settle();
+  assert.ok(sent.twitch.some(t => t.includes('not set up yet') && t.includes('twitch_auth.js')),
+    'setup hint posted: ' + sent.twitch.join(' | '));
+});
+
+test('the link is delivered instantly — a broken getClip path can no longer swallow it', async () => {
+  // Regression for the owner's report: the old flow polled GET /clips until
+  // published; if that confirmation path failed (bad app token, offline
+  // GET, timeouts) chat NEVER got the link even though the clip existed.
+  // Now the id IS the link — getClip is never even called.
+  const clip = fresh();
+  const { stub, calls } = makeTwitchStub();
+  stub.getClip = async () => { throw new Error('app token broken — GET /clips always fails'); };
+  clip._setTwitchForTest(stub);
+  clip._setStreamInfoForTest(makeStreamInfoStub(true));
+  const { sent, chatReply } = makeChatReplyStub();
+  clip._setChatReplyForTest(chatReply);
+
+  await clip.processMessage({ platform: 'twitch', username: 'alice', message: '!clip', twitchBadges: '' });
+  await settle();
+  assert.strictEqual(calls.createClip.length, 1, 'capture was made');
+  assert.strictEqual(calls.getClip.length, 0, 'no publish polling at all');
+  assert.ok(sent.twitch.some(t => t.includes('https://clips.twitch.tv/TestClipSlug')),
+    'link posted immediately from the clip id: ' + sent.twitch.join(' | '));
 });
 
 test('!commands listing registers !clip as dynamic (add-commands leaves it alone)', () => {

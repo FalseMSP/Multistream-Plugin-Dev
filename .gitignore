@@ -62,3 +62,6 @@ src/plugins/viewer-registry/viewer-registry.json
 
 # punishment-tracker persisted records (runtime state)
 src/plugins/punishment-tracker/punishments.json
+
+# account-link persisted links (issue #62 runtime state)
+src/plugins/account-link/account-link.json

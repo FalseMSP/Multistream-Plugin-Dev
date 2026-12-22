@@ -278,7 +278,33 @@ function _loadLevels() {
  * @param {number} amount
  * @returns {number} new XP total
  */
+// ─── Linked-account canonicalisation (issue #62) ─────────────────────────────
+//
+// The account-link plugin registers a resolver here: chat identities that
+// belong to the same person (their Twitch name and their YouTube name)
+// resolve to ONE canonical username, so XP earned on any platform lands in
+// a single pool and every read (getLevel, !level, leaderboard, xp-*) sees
+// the same total from any linked name. No resolver registered → identity,
+// i.e. exactly the pre-#62 behaviour.
+let _canonicalResolver = null;
+
+/** account-link calls this with fn(lowercaseName) → canonical lowercase name. */
+function setCanonicalNameResolver(fn) {
+  _canonicalResolver = typeof fn === 'function' ? fn : null;
+}
+
+function _canon(username) {
+  const key = String(username ?? '').toLowerCase();
+  if (!key || !_canonicalResolver) return key;
+  try {
+    return String(_canonicalResolver(key) ?? key).toLowerCase() || key;
+  } catch {
+    return key; // resolver must never break XP
+  }
+}
+
 function _awardXp(key, amount) {
+  key = _canon(key);
   const current = _xp.get(key) ?? 0;
   const next    = current + amount;
   _xp.set(key, next);
@@ -542,7 +568,7 @@ async function processMessage(msg) {
 
 /** Get a viewer's XP total (0 if unseen). Accepts any casing. */
 function getXp(username) {
-  return _xp.get(String(username ?? '').toLowerCase()) ?? 0;
+  return _xp.get(_canon(username)) ?? 0;
 }
 
 /** Get a viewer's level (min 1, 1 if unseen). Accepts any casing. */
@@ -768,6 +794,7 @@ module.exports = {
   tickWatchXp,
   onLevelUp,
   offLevelUp,
+  setCanonicalNameResolver, // issue #62: account-link unifies linked names' XP
 
   // Admin slash commands (Discord + dashboard command panel)
   commands: [commandXpAdd, commandXpSet, commandXpRemove, commandXpShow],

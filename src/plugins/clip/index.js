@@ -8,6 +8,13 @@
  * the chat the command came from. One shared global cooldown (Nightbot-style,
  * default 30 s; broadcaster/mod/VIP bypass). Requires the broadcaster token
  * scope `clips:edit` (see twitch_auth.js).
+ *
+ * The link is delivered IMMEDIATELY: Helix returns the clip id the moment
+ * capture starts, and the id IS the URL slug (https://clips.twitch.tv/<id>).
+ * No publish polling — waiting for GET /clips to confirm was the reason the
+ * link "never arrived" (a broken app-token path stalled every poll even
+ * though the clip existed). Failure replies name the actual cause (missing
+ * login, missing clips:edit scope, offline) instead of one generic line.
  */
 
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
@@ -25,8 +32,6 @@ const _num = (name, def, min, max) => {
 
 let _cooldownS = _num('CLIP_COOLDOWN_S', 30, 0, 3600);
 let _durationS = _num('CLIP_DURATION_S', 30, 5, 60);
-let _timeoutS  = _num('CLIP_PUBLISH_TIMEOUT_S', 45, 5, 120);
-let _pollMs    = _num('CLIP_POLL_MS', 2000, 100, 30_000);
 
 config.register('clip', 'cooldownS', {
   label: 'Clip cooldown (seconds)', type: 'number', min: 0, max: 3600, step: 5, env: 'CLIP_COOLDOWN_S',
@@ -37,15 +42,6 @@ config.register('clip', 'durationS', {
   label: 'Clip length (seconds)', type: 'number', min: 5, max: 60, step: 1, env: 'CLIP_DURATION_S',
   get: () => _durationS, set: v => { _durationS = v; },
   describe: () => `each clip is ${_durationS}s long`,
-});
-config.register('clip', 'publishTimeoutS', {
-  label: 'Publish wait (seconds)', type: 'number', min: 5, max: 120, step: 5, env: 'CLIP_PUBLISH_TIMEOUT_S',
-  get: () => _timeoutS, set: v => { _timeoutS = v; },
-  describe: () => `waits up to ${_timeoutS}s for Twitch to finish the clip`,
-});
-config.register('clip', 'pollMs', {
-  label: 'Publish poll (ms)', type: 'number', min: 100, max: 30000, step: 100, env: 'CLIP_POLL_MS',
-  get: () => _pollMs, set: v => { _pollMs = v; },
 });
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -66,6 +62,24 @@ const _secs  = (ms)  => Math.max(1, Math.round(ms / 1000));
 // broadcaster/mod/VIP badges on the Twitch message; YouTube carries no role metadata
 function _isMod(msg) {
   return msg.platform === 'twitch' && /(^|,)(broadcaster|moderator|vip)\//.test(String(msg.twitchBadges ?? ''));
+}
+
+// Map a Helix/clip failure to a chat line that names the ACTUAL cause, so a
+// broken setup is diagnosable from chat instead of one generic shrug. (The
+// full error still goes to the log; chat gets the short, actionable version.)
+function _clipErrorLine(err) {
+  const msg = String(err?.message ?? err);
+  if (/Missing User OAUTH Token/i.test(msg))
+    return '🎬 Clips are not set up yet — the broadcaster needs to log in once (node twitch_auth.js, clips:edit).';
+  if (/Twitch API 40[13]/.test(msg))
+    return '🎬 The broadcaster login is missing/expired — re-run node twitch_auth.js to enable clips.';
+  if (/403|clips:edit/i.test(msg))
+    return '🎬 The broadcaster token lacks the clips:edit scope — re-run node twitch_auth.js.';
+  if (/Twitch API 404/.test(msg) || /is not live|offline/i.test(msg))
+    return '🎬 The stream is not live — nothing to clip.';
+  if (/Could not resolve broadcaster ID/.test(msg))
+    return '🎬 Clips are not configured — check TWITCH_CHANNELS / TWITCH_BROADCASTER_LOGIN.';
+  return '🎬 Could not create the clip right now — the stream may be offline or clips are restricted.';
 }
 
 async function _runClip(msg) {
@@ -90,29 +104,17 @@ async function _runClip(msg) {
     const created = await _twitch.createClip({ duration: _durationS });
     if (!created?.id) throw new Error('Helix returned no clip id');
 
-    // Clip creation is async (202): poll GET /clips until published.
-    const deadline = Date.now() + _timeoutS * 1000;
-    let clip = null;
-    while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, _pollMs));
-      try { clip = await _twitch.getClip(created.id); } catch (e) {
-        log.debug(`[clip] publish poll for ${created.id} failed: ${e.message}`);
-      }
-      if (clip?.url) break;
-    }
-
+    // The clip id IS the URL slug — the link works the moment capture
+    // starts. Deliver it immediately (Nightbot-style): no publish polling,
+    // no dependence on GET /clips confirming, so the link can never go
+    // missing behind a broken confirmation path again.
+    const link = `https://clips.twitch.tv/${created.id}`;
     const atName = msg.platform === 'twitch' ? `@${name}` : name; // no @-mentions on YouTube
-    if (clip?.url) {
-      log.info(`${tag} — published: ${clip.url}`);
-      sendSafe(send, log, `🎬 Clip saved for ${atName} → ${clip.url}`);
-    } else {
-      // Capture started but never confirmed — don't post a dead link.
-      log.warn(`${tag} — clip ${created.id} not confirmed within ${_timeoutS}s`);
-      sendSafe(send, log, '🎬 Clip is still processing — check the channel page in a minute.');
-    }
+    log.info(`${tag} — clip created: ${link}${created.edit_url ? ` (editor: ${created.edit_url})` : ''}`);
+    sendSafe(send, log, `🎬 Clip saved for ${atName} → ${link}`);
   } catch (err) {
     log.error(`${tag} — clip failed: ${err.message}`);
-    sendSafe(send, log, '🎬 Could not create the clip right now — the stream may be offline or clips are restricted.');
+    sendSafe(send, log, _clipErrorLine(err));
   }
 }
 
@@ -170,10 +172,9 @@ async function handleInteraction(interaction) {
   try {
     const created = await _twitch.createClip({ duration: _durationS });
     if (!created?.id) throw new Error('Helix returned no clip id');
-    log.info(`[clip] /clip by ${interaction.user.tag} — ${created.id}`);
+    log.info(`[clip] /clip by ${interaction.user.tag} — https://clips.twitch.tv/${created.id}`);
     return interaction.editReply(
-      `✅ Capture started — clip id \`${created.id}\`\n` +
-      `Public page (once published): https://clips.twitch.tv/${created.id}\n` +
+      `✅ Clip: https://clips.twitch.tv/${created.id}\n` +
       (created.edit_url ? `Editor (24 h): <${created.edit_url}>` : '')
     );
   } catch (err) {
@@ -194,7 +195,7 @@ module.exports = {
   processMessage,
 
   contextDeps: [
-    { id: 'twitch',     label: 'createClip / getClip (Helix)' },
+    { id: 'twitch',     label: 'createClip (Helix POST /clips)' },
     { id: 'streamInfo', label: 'live gate', optional: true },
   ],
 
@@ -205,5 +206,4 @@ module.exports = {
   _setChatReplyForTest(cr)   { _chatReply = cr; },
   _stateForTest()            { return { lastClipBy: _lastClipBy, cooldownS: _cooldownS }; },
   _setCooldownForTest(sec)   { _cooldownS = sec; },
-  _setPollMsForTest(ms)      { _pollMs = ms; },
 };

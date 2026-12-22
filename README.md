@@ -20,6 +20,8 @@ Current inbuilt plugins:
 - GD Level Requests -> exactly what it sounds like
 - Stream Stats -> live Twitch viewcount widget (graph over time, freezes when the stream ends, CSV export); exposes the active game + viewer state to every plugin via `context.streamInfo`
 - Clip -> `!clip` on Twitch or YouTube creates a Twitch clip of the live moment and posts the link back to that chat (issue #57)
+- TTS -> qualifying paid support is read aloud on stream: Twitch bits (default 100+) and YouTube Super Chats / Super Stickers over the threshold (default $1) — browser speech engine in an OBS overlay page, with a dashboard Test button (issue #59)
+- Account Link -> `!link` in chat + `/link` on Discord tie a viewer's Twitch / YouTube / Discord identities into one: linked names share ONE leveling XP pool, and Discord members gain roles for their level tier (issue #62)
 
 ---
 
@@ -562,13 +564,19 @@ second capture, and the refused message is still suppressed from the
 Discord mirror. Broadcaster / mod / VIP badges bypass the gate so the
 streamer can always grab a moment mid-hype.
 
-Clip encoding is asynchronous on Twitch's side, so the plugin polls
-`GET /clips` until the clip is published (up to 45 s) before posting the
-link — if it never confirms, chat gets a "still processing — check the
-channel page" line rather than a dead link. Offline streams are refused
-with a chat line before any Helix call is spent, `!clip` with trailing
-words (`!clip plz`) still triggers, and ordinary chat containing the word
-"clip" is untouched.
+The link is delivered **immediately** — Helix returns the clip id the
+moment capture starts, and that id **is** the URL slug
+(`https://clips.twitch.tv/<id>`), so the reply lands in chat within a
+second of the command (Nightbot does the same). The earlier design polled
+`GET /clips` until Twitch finished encoding before posting anything; if
+that confirmation path failed, chat never saw the link even though the
+clip existed — that was the "never returns the link" bug. There is no
+publish polling anymore. When clips genuinely can't be created, the
+failure reply **names the actual cause** — the broadcaster never logged
+in, the token lacks `clips:edit`, or the stream is offline — instead of
+one generic line. Offline streams are refused with a chat line before any
+Helix call is spent, `!clip` with trailing words (`!clip plz`) still
+triggers, and ordinary chat containing the word "clip" is untouched.
 
 ### Setup
 
@@ -576,6 +584,93 @@ words (`!clip plz`) still triggers, and ordinary chat containing the word
 **`clips:edit`** scope (added to `twitch_auth.js`). Existing setups must
 re-run `node twitch_auth.js` once; the token refresh keeps the grant after
 that. `/clip` (Discord, mods only) creates a clip straight from Discord for
-testing the scope. The plugin's knobs — cooldown seconds, clip length,
-publish wait — are registered in the Plugin Map config system and persist
-across restarts like every other knob.
+testing the scope. The plugin's knobs — cooldown seconds, clip length —
+are registered in the Plugin Map config system and persist across
+restarts like every other knob.
+
+## Issue #59 — TTS for paid support
+
+### Bits and Super Chats, read aloud on stream
+
+The classic "text-to-speech donation" feature, built on what the browser
+already ships: a Twitch cheer of **100 bits or more** (the issue's ask) or
+a YouTube **Super Chat / Super Sticker over $1** pushes the message onto the
+`tts` overlay section over SSE, and the standalone `/tts` overlay page
+speaks it with the **Web Speech API** — no external TTS service, no API
+keys, no per-use cost. Load it as an OBS browser source (1920×1080,
+transparent); it appears in the dashboard's **Overlays** tab like every
+registered page, with a live preview that speaks on real events.
+
+The overlay is deliberate about stream-safety: every event carries a
+monotonic `seq` so an SSE reconnect replay never double-speaks, utterances
+queue through the browser's own speech queue (a hype train reads in order,
+not on top of each other), the queue is capped at 8 pending utterances so a
+raid cannot stack minutes of unread speech, and messages are truncated to
+a configurable cap (default 300 characters). While a message is spoken, a
+small caption card (bottom-left, event-feed styling) shows who paid and
+what they said, fading out after the speech ends. The Test button on the
+dashboard widget fires a real utterance through the exact same pipeline,
+so wiring is verifiable before going live.
+
+Every knob is live-editable from the Plugin Map (no restart): the bits
+threshold, the Super Chat threshold in dollars, volume, speech rate, the
+voice (substring match against the browser's installed voices, e.g.
+`Google UK English Female`), the character cap, and a **kill switch** that
+silences everything mid-stream. Subs, follows and plain chat never trigger
+TTS — only the paid events the issue names, and paid events always pass
+through the pipeline untouched so gacha and the event feed still see them.
+
+### Setup
+
+Nothing to set up beyond loading the overlay: thresholds default to the
+issue's numbers (100 bits, $1). Environment variables (`TTS_ENABLED`,
+`TTS_BITS_THRESHOLD`, `TTS_SUPERCHAT_THRESHOLD_USD`, `TTS_VOLUME`,
+`TTS_RATE`, `TTS_MAX_CHARS`, `TTS_VOICE`) act as boot-time defaults and
+are documented in `.env.example`; the Plugin Map values persist across
+restarts. Anonymous/empty cheers still get a spoken thank-you.
+
+## Issue #62 — account linking + level roles
+
+### !link in chat, /link on Discord
+
+One viewer, three identities, one profile. The handshake is the standard
+code exchange: a viewer types **`!link`** on Twitch or YouTube and gets a
+one-time 6-character code (10-minute expiry, no confusable characters);
+they then run **`/link code: ABC123`** in the Discord server. Their chat
+identity — keyed by the stable platform id (`twitch:<user-id>` /
+`youtube:<channelId>`, the same keys viewer-registry uses) so renames
+don't break it — is linked to their Discord account. A Discord account can
+hold several chat identities (their Twitch AND YouTube names), managed
+with **`/link status`**, **`/link unlink`**, and the chat-side
+**`!unlink`**, which removes just the sender's identity. Claiming a code
+that belongs to an identity already on another Discord account moves it —
+codes are one-time and single-purpose, exactly the trust level of the rest
+of the chat pipeline. Links persist in `account-link.json`.
+
+**XP unification** — the payoff: leveling gained a canonical-name hook
+(`setCanonicalNameResolver`) that account-link feeds. Every linked chat
+name resolves to one canonical username, so XP earned chatting on Twitch
+lands in the same pool as YouTube, `!level`/the leaderboard show one
+number regardless of which linked name is asked about, and admin
+`xp-add`/`xp-set` hit the shared pool from any linked name. On claim,
+existing per-name XP is merged onto the highest-XP name (max — the same
+merge the rename migrators use, since it's one person, not two). With no
+links, leveling behaves exactly as before.
+
+**Level roles** — the Discord half of the ask: each tier of the level
+ladder (1 / 10 / 25 / 50 / 75 / 100 — the LEVEL_BADGE_TIERS thresholds)
+can be given a Discord role ID in the Plugin Map (`Level 10 role ID`,
+etc.; a tier without a role ID is simply disabled). A linked member gets
+their tier role when they claim, on every level-up (swapping out the old
+tier's role), and via the mod-only **`/link sync`**, which re-applies
+everyone's role in one pass. Assignment uses the member from the
+interaction when available and a single-member REST fetch otherwise — no
+privileged gateway intent, just Manage Roles for the bot. With no roles
+configured, linking and XP still work untouched.
+
+### Setup
+
+Set the six role IDs in the Plugin Map (or `DISCORD_LEVEL_ROLE_1` …
+`DISCORD_LEVEL_ROLE_100` as boot defaults) once the Discord roles exist;
+nothing else is required — codes are issued on demand, and the bot needs
+the Manage Roles permission to assign them.

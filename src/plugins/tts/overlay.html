@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TTS</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: transparent;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  /* Caption card — bottom-left, like the event feed. Purely cosmetic:
+     the speech is the actual deliverable. Fades out when not speaking. */
+  #caption {
+    position: fixed;
+    left: 24px;
+    bottom: 24px;
+    max-width: 560px;
+    background: rgba(0, 0, 0, 0.82);
+    border-left: 4px solid #9b59d0;
+    border-radius: 0 8px 8px 0;
+    padding: 12px 16px;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity 0.4s ease, transform 0.4s ease;
+  }
+
+  #caption.visible { opacity: 1; transform: translateY(0); }
+
+  #who {
+    display: block;
+    font-size: 13px;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    color: #b9a0d8;
+    margin-bottom: 4px;
+  }
+
+  #text {
+    display: block;
+    color: #fff;
+    font-size: 18px;
+    line-height: 1.35;
+    word-wrap: break-word;
+  }
+</style>
+</head>
+<body>
+<div id="caption"><span id="who"></span><span id="text"></span></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var SECTION   = 'tts';
+  var MAX_QUEUE = 8;   // beyond this, drop — a hype train must not stack
+                       // minutes of unread speech on the overlay
+
+  var seen      = {}; // seq → true (SSE replays the last section data on
+                      // every reconnect; never speak a seq twice)
+  var queued    = 0;  // utterances handed to speechSynthesis, not yet ended
+
+  var caption = document.getElementById('caption');
+  var whoEl   = document.getElementById('who');
+  var textEl  = document.getElementById('text');
+  var hideTimer = null;
+
+  function pickVoice(name) {
+    if (!name) return null;
+    var want = String(name).toLowerCase();
+    var voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+    for (var i = 0; i < voices.length; i++) {
+      if (voices[i].name && voices[i].name.toLowerCase().indexOf(want) !== -1) return voices[i];
+    }
+    return null;
+  }
+
+  // Chrome loads the voice list asynchronously — prime it so the FIRST
+  // utterance already has voices to choose from.
+  if (window.speechSynthesis) window.speechSynthesis.getVoices();
+
+  function showCaption(data) {
+    whoEl.textContent  = data.user + (data.via ? ' · ' + data.via : '');
+    textEl.textContent  = data.text || '';
+    caption.classList.add('visible');
+    if (hideTimer) clearTimeout(hideTimer);
+  }
+
+  function hideCaptionSoon() {
+    hideTimer = setTimeout(function () { caption.classList.remove('visible'); }, 9000);
+  }
+
+  function speak(data) {
+    if (!window.speechSynthesis || typeof SpeechSynthesisUtterance !== 'function') return;
+
+    if (queued >= MAX_QUEUE) return; // protect the overlay from stacking
+
+    // Trust the server's truncation, but never the network: cap again here.
+    var text = String(data.text || '').slice(0, Math.max(50, (data.maxChars || 300) + 200));
+    if (!text.trim()) return;
+
+    var u = new SpeechSynthesisUtterance(text);
+    var v = pickVoice(data.voiceName);
+    if (v) u.voice = v;
+    u.volume = Math.min(1, Math.max(0, Number(data.volume == null ? 1 : data.volume)));
+    u.rate   = Math.min(2, Math.max(0.5, Number(data.rate || 1)));
+    u.onstart = function () { showCaption(data); };
+    u.onend   = function () { queued--; hideCaptionSoon(); };
+    u.onerror = function () { queued--; hideCaptionSoon(); };
+
+    queued++;
+    window.speechSynthesis.speak(u);
+  }
+
+  function apply(data) {
+    if (!data || data.seq == null || seen[data.seq]) return;
+    seen[data.seq] = true;
+    speak(data);
+  }
+
+  function connect() {
+    var es = new EventSource('/sse');
+    es.onmessage = function (e) {
+      try {
+        var payload = JSON.parse(e.data);
+        if (payload.type === 'section' && payload.id === SECTION) apply(payload.data);
+      } catch (err) { /* ignore malformed frames */ }
+    };
+    es.onerror = function () {
+      es.close();
+      setTimeout(connect, 3000);
+    };
+  }
+
+  connect();
+})();
+</script>
+</body>
+</html>

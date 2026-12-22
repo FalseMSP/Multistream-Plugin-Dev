@@ -17,6 +17,7 @@ STATE_FILES=(
   src/plugins/commands-list/state.json
   src/plugins/yt-identity/yt-identity.json
   src/plugins/0yt-points/.yt-points.json
+  src/plugins/account-link/account-link.json
   src/bans.json
 )
 
