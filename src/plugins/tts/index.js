@@ -17,10 +17,13 @@
 //
 // Knobs (Plugin Map, live-editable): thresholds, volume, speed, message
 // cap, and a kill switch. The dashboard widget has a Test TTS button that
-// fires a real _speak() through the same pipeline.
+// fires a real _speak() through the same pipeline, and the /tts slash
+// command (Discord + the dashboard "/" panel) does the same from the
+// moderation side — /tts say / status / stop, see the command block below.
 
 const fs              = require('fs');
 const path            = require('path');
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const log             = require('../../logger');
 const config          = require('../plugin-config');
 const overlay         = require('../../overlay-server');
@@ -85,10 +88,10 @@ const RECENT_MAX = 5;
 // ── Speaking ──────────────────────────────────────────────────────────────────
 
 function _speak({ user, text, via }) {
-  if (!_enabled) return;
+  if (!_enabled) return null;
   const clean = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, _maxChars);
   const who   = String(user ?? 'someone').trim().slice(0, 60) || 'someone';
-  if (!clean) return; // nothing to say (e.g. an empty cheer message)
+  if (!clean) return null; // nothing to say (e.g. an empty cheer message)
 
   _seqCounter++;
   const payload = {
@@ -104,9 +107,21 @@ function _speak({ user, text, via }) {
   overlay.updateSection('tts', payload);
   log.info(`[tts] ${via || 'speak'} — ${who}: "${clean.slice(0, 80)}${clean.length > 80 ? '…' : ''}"`);
 
-  _recent.unshift({ user: who, via: payload.via, text: clean, at: new Date().toISOString() });
+  _recent.unshift({ seq: payload.seq, user: who, via: payload.via, text: clean, at: new Date().toISOString() });
   if (_recent.length > RECENT_MAX) _recent.length = RECENT_MAX;
   _pushWidget();
+  return payload;
+}
+
+// Debug kill: flush whatever the overlay still has queued. The stop frame
+// rides the same seq-stamped channel as speech, so it reaches the browser
+// source (and survives reconnects) like any other event.
+function _stopAll() {
+  _seqCounter++;
+  const payload = { seq: _seqCounter, stop: true };
+  overlay.updateSection('tts', payload);
+  log.info('[tts] stop — overlay queue flushed');
+  return payload;
 }
 
 // Bits arrive on the donation bus (EventSub channel.cheer).
@@ -264,6 +279,86 @@ dashboard.registerAction('tts-test', async (body) => {
   }
 }, 'tts');
 
+// ── /tts — debug slash command (Discord + the dashboard "/" panel) ────────────
+//
+// Same plane as /grantcolor (issue #60b): declaring it through the plugin
+// pipeline's `commands` array makes it a real Discord slash command AND a
+// "/"-panel entry, both dispatching into handleInteraction below. It exists
+// so the overlay is debuggable without waiting for a paid event:
+//   /tts say text:<words> — speak through the exact paid-support pipeline
+//                           (kill switch, char cap and every knob applies);
+//   /tts status           — dump every knob, the last seq, recent lines;
+//   /tts stop             — cut current speech, flush the overlay queue.
+// It speaks on stream, so it is moderator-gated exactly like /grantcolor;
+// the dashboard "/" panel itself stays password-gated.
+
+const commandTts = new SlashCommandBuilder()
+  .setName('tts')
+  .setDescription('Debug the TTS overlay — test speech, inspect knobs, stop the queue (mod)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addSubcommand((s) => s.setName('say')
+    .setDescription('Speak text through the exact same pipeline as a paid event')
+    .addStringOption((o) => o.setName('text').setDescription('What to say — capped like a real event').setRequired(true)))
+  .addSubcommand((s) => s.setName('status')
+    .setDescription('Show every TTS knob, the last seq, and the recent spoken lines'))
+  .addSubcommand((s) => s.setName('stop')
+    .setDescription('Stop current speech and flush the overlay queue'));
+
+async function handleInteraction(interaction) {
+  if (interaction.commandName !== 'tts') return false;
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const sub = interaction.options.getSubcommand();
+  const who = interaction.user?.username ?? 'dashboard';
+
+  // ── say ─────────────────────────────────────────────────────────────────────
+  if (sub === 'say') {
+    const text = interaction.options.getString('text');
+    if (!text || !String(text).trim()) {
+      return interaction.editReply('⚠️ Nothing to say — /tts say text:<words>');
+    }
+    if (!_enabled) {
+      return interaction.editReply('🔇 The kill switch is ON — nothing will be spoken. Flip the "TTS enabled" knob in the Plugin Map (or /tts status to see it).');
+    }
+    const spoken = _speak({ user: who, text, via: '/tts say' });
+    if (!spoken) {
+      return interaction.editReply('⚠️ Nothing survived the character cap — try longer text.');
+    }
+    const cut = spoken.text.length < String(text).trim().length
+      ? ` (cut to the ${spoken.text.length}-char cap)` : '';
+    return interaction.editReply(
+      `🔊 Spoken as seq #${spoken.seq}${cut} at volume ${_volume}, rate ${_rate}, ` +
+      (spoken.voiceName ? `voice ~"${spoken.voiceName}".` : 'browser default voice.') +
+      '\nHeard nothing? Check the OBS browser source is on /tts (dashboard → Overlays → TTS).');
+  }
+
+  // ── status ──────────────────────────────────────────────────────────────────
+  if (sub === 'status') {
+    const recent = _recent.length
+      ? '\n' + _recent.map((r) =>
+          `• #${r.seq} · ${r.via || 'speak'} · ${r.user}: ${r.text.slice(0, 60)}${r.text.length > 60 ? '…' : ''}`).join('\n')
+      : '\n• nothing spoken yet this session';
+    return interaction.editReply(
+      `🔊 TTS — ${_enabled ? 'ON' : 'MUTED (kill switch)'}\n` +
+      `• triggers: ${_bits}+ bits · Super Chats over $${_usd}\n` +
+      `• speech: volume ${_volume} · rate ${_rate} · cap ${_maxChars} chars · ` +
+      (_voiceName ? `voice ~"${_voiceName}"` : 'browser default voice') + '\n' +
+      `• last seq #${_seqCounter}\n` +
+      `• recent:${recent}`);
+  }
+
+  // ── stop ────────────────────────────────────────────────────────────────────
+  if (sub === 'stop') {
+    const stopped = _stopAll();
+    return interaction.editReply(
+      `⏹ Stopped — seq #${stopped.seq} flushed the overlay queue (current speech cut, caption hidden). ` +
+      `New events still speak; turn the "TTS enabled" knob off to silence for good.`);
+  }
+
+  return interaction.editReply(`⚠️ Unknown subcommand "${sub}" — try say, status or stop.`);
+}
+
 // ── init / export ────────────────────────────────────────────────────────────
 
 function init(context) {
@@ -282,6 +377,10 @@ module.exports = {
   init,
   processMessage,
 
+  // /tts — Discord + dashboard "/" command panel (debug, mod-gated)
+  commands: [commandTts],
+  handleInteraction,
+
   contextDeps: [
     { id: 'queue', label: 'onDonation (bits events)' },
     { id: 'overlay-server', label: 'TTS section + /tts page', optional: true },
@@ -299,6 +398,7 @@ module.exports = {
     if ('enabled' in k) _enabled = !!k.enabled;
     if ('bitsThreshold' in k) _bits = k.bitsThreshold;
     if ('superchatThresholdUsd' in k) _usd = k.superchatThresholdUsd;
+    if ('maxChars' in k) _maxChars = k.maxChars;
   },
   _recentForTest() { return _recent.slice(); },
 };

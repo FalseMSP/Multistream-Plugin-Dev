@@ -620,6 +620,28 @@ silences everything mid-stream. Subs, follows and plain chat never trigger
 TTS — only the paid events the issue names, and paid events always pass
 through the pipeline untouched so gacha and the event feed still see them.
 
+### /tts — debugging the overlay
+
+The TTS pipeline is debuggable from the moderation side without waiting
+for a paid event: **`/tts`** works as a real Discord slash command and in
+the dashboard's **"/" command panel** (the same surface as `/grantcolor`),
+moderator-gated because it speaks on stream.
+
+- **`/tts say text:<words>`** — speaks through the **exact same pipeline**
+  as a qualifying cheer: the kill switch, character cap and every
+  volume/rate/voice knob applies, and the reply reports the `seq` the
+  utterance was stamped under (plus a note when the text was cut to the
+  cap). If the overlay stayed silent, the reply points at the OBS browser
+  source.
+- **`/tts status`** — dumps the whole state: enabled/kill-switch, both
+  thresholds, volume, rate, cap, voice, the last `seq`, and the recent
+  spoken lines (who, why, what).
+- **`/tts stop`** — cuts current speech and flushes the overlay queue: a
+  `stop` frame rides the same seq-stamped SSE channel as speech, so the
+  browser source cancels pending utterances and hides the caption. It is
+  a one-shot flush, not a mute — new events keep speaking unless the
+  "TTS enabled" knob is off.
+
 ### Setup
 
 Nothing to set up beyond loading the overlay: thresholds default to the

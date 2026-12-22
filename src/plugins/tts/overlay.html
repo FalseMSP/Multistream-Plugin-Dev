@@ -111,16 +111,26 @@
     u.volume = Math.min(1, Math.max(0, Number(data.volume == null ? 1 : data.volume)));
     u.rate   = Math.min(2, Math.max(0.5, Number(data.rate || 1)));
     u.onstart = function () { showCaption(data); };
-    u.onend   = function () { queued--; hideCaptionSoon(); };
-    u.onerror = function () { queued--; hideCaptionSoon(); };
+    u.onend   = function () { queued = Math.max(0, queued - 1); hideCaptionSoon(); };
+    u.onerror = function () { queued = Math.max(0, queued - 1); hideCaptionSoon(); };
 
     queued++;
     window.speechSynthesis.speak(u);
   }
 
+  // Stop frame (/tts stop): cut current speech, drop everything queued.
+  // cancel() may still fire onend/onerror for the killed utterances, hence
+  // the Math.max guards above keeping `queued` from dipping below 0.
+  function stopSpeaking() {
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    queued = 0;
+    caption.classList.remove('visible');
+  }
+
   function apply(data) {
     if (!data || data.seq == null || seen[data.seq]) return;
     seen[data.seq] = true;
+    if (data.stop) { stopSpeaking(); return; }
     speak(data);
   }
 
