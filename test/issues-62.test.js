@@ -106,7 +106,7 @@ const claimYouTube = (plugin, channelId, username, code, videoId = 'vid-1') =>
  * Fake discord.js client. Members PERSIST per id (like the real guild):
  * the member members.fetch() returns at claim time is the same object a
  * later level-up fetch returns, so a role added at claim is seen (and
- * swapped) by the later sync.
+ * kept — roles are cumulative) by the later sync.
  */
 function makeFakeClient() {
   const ops = { added: [], removed: [], fetched: [] };
@@ -369,7 +369,7 @@ test('/link unlink removes the whole link; /link status reflects state', async (
 
 console.log('── #62-5: Discord roles by level ──');
 
-test('claiming assigns the tier role for the member\'s level (REST fetch — no hint in chat)', async () => {
+test('claiming assigns EVERY tier role the member has reached (cumulative)', async () => {
   const plugin = fresh();
   const { client, ops } = makeFakeClient();
   plugin._setDiscordClientForTest(client);
@@ -378,15 +378,24 @@ test('claiming assigns the tier role for the member\'s level (REST fetch — no 
   const chat = makeChatReply();
   plugin._setChatReplyForTest(chat.chatReply);
 
-  const { code } = await startLink(plugin, { discordId: 'd-40', tag: 'roleguy#0006' });
-  await claimTwitch(plugin, 't-40', 'RoleGuy', code);
-
+  // Level-1 viewer → just the first rung of the ladder.
+  const first = await startLink(plugin, { discordId: 'd-40', tag: 'roleguy#0006' });
+  await claimTwitch(plugin, 't-40', 'RoleGuy', first.code);
   assert.ok(ops.fetched.includes('d-40'), 'the member was fetched for the role');
   assert.ok(ops.added.some(a => a.id === 'd-40' && a.r === 'role-level-1'), 'the level-1 role was added');
-  assert.ok(chat.sent.twitch.some(t => t.includes('Level 1 role applied in Discord')), 'chat mentions the role: ' + chat.sent.twitch.join(' | '));
+  assert.ok(!ops.added.some(a => a.id === 'd-40' && a.r === 'role-level-10'), 'level-10 role not yet');
+  assert.ok(chat.sent.twitch.some(t => t.includes('Level roles applied in Discord')), 'chat mentions the roles: ' + chat.sent.twitch.join(' | '));
+
+  // A level-10 viewer claims → BOTH rungs of the ladder at once.
+  leveling.setXp('RoleTen', 2100); // level 10 (LEVEL_BASE 25, RAMP 10)
+  const second = await startLink(plugin, { discordId: 'd-44', tag: 'roleten#0007' });
+  await claimTwitch(plugin, 't-44', 'RoleTen', second.code);
+  assert.ok(ops.added.some(a => a.id === 'd-44' && a.r === 'role-level-1'), 'level-1 role added');
+  assert.ok(ops.added.some(a => a.id === 'd-44' && a.r === 'role-level-10'), 'level-10 role added too');
+  assert.ok(!ops.removed.some(a => a.id === 'd-44'), 'nothing removed — roles only accumulate');
 });
 
-test('crossing a tier on level-up swaps the role', async () => {
+test('crossing a tier on level-up adds the next role and KEEPS earlier ones', async () => {
   const plugin = fresh();
   const { client, ops, memberFor } = makeFakeClient();
   plugin._setDiscordClientForTest(client);
@@ -398,6 +407,7 @@ test('crossing a tier on level-up swaps the role', async () => {
 
   const { code } = await startLink(plugin, { discordId: 'd-41' });
   await claimTwitch(plugin, 't-41', 'RoleClimber', code);
+  assert.ok(ops.added.some(a => a.id === 'd-41' && a.r === 'role-level-1'), 'first rung held at claim');
 
   // Level 10 needs 2025 XP (LEVEL_BASE 25, RAMP 10). Earn it through the
   // linked name — the level-up listener must fire with the canonical name.
@@ -408,8 +418,8 @@ test('crossing a tier on level-up swaps the role', async () => {
   assert.strictEqual(leveling.getLevel('RoleClimber'), 10, 'reached the tier');
   assert.ok(ops.added.some(a => a.id === 'd-41' && a.r === 'role-level-10'),
     'level-10 role added via REST fetch: ' + JSON.stringify(ops.added));
-  assert.ok(ops.removed.some(a => a.id === 'd-41' && a.r === 'role-level-1'),
-    'old tier role removed');
+  assert.ok(!ops.removed.some(a => a.id === 'd-41'),
+    'the level-1 role is KEPT — tier roles are cumulative: ' + JSON.stringify(ops.removed));
 });
 
 test('/link sync is mod-only and re-applies everyone\'s tier roles', async () => {

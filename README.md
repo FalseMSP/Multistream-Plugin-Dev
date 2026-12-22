@@ -724,11 +724,12 @@ links, leveling behaves exactly as before.
 **Level roles** — the Discord half of the ask: each tier of the level
 ladder (1 / 10 / 25 / 50 / 75 / 100 — the LEVEL_BADGE_TIERS thresholds)
 can be given a Discord role ID in the Plugin Map (`Level 10 role ID`,
-etc.; a tier without a role ID is simply disabled). A linked member gets
-their tier role when they claim, on every level-up (swapping out the old
-tier's role), and via the mod-only **`/link sync`**, which re-applies
-everyone's role in one pass. Assignment uses the member from the
-interaction when available and a single-member REST fetch otherwise — no
+etc.; a tier without a role ID is simply disabled). A linked member
+gets the role for EVERY tier they've reached — when they claim, on
+every level-up, and via the mod-only **`/link sync`**, which re-applies
+everyone's roles in one pass. Tier roles are cumulative: crossing a
+tier adds the new role and KEEPS the earlier ones, so nobody drops a
+badge they earned. Assignment does a single-member REST fetch — no
 privileged gateway intent, just Manage Roles for the bot. With no roles
 configured, linking and XP still work untouched.
 

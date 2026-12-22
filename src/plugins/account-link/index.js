@@ -30,11 +30,13 @@
 //     so the same person levels ONE pool whether they chat on Twitch or
 //     YouTube. On claim, existing XP is merged (max, the rename-migrator
 //     precedent) onto the canonical name.
-//   • Level roles — the Discord member gains the role for their tier
-//     (1 / 10 / 25 / 50 / 75 / 100, the LEVEL_BADGE_TIERS ladder) whenever
-//     the link is claimed, on every level-up, and via the mod-only
-//     /link sync. Role IDs are configured as Plugin Map knobs (empty =
-//     that tier has no role). The bot needs Manage Roles for assignment.
+//   • Level roles — the Discord member gains the roles for EVERY tier
+//     they have reached (1 / 10 / 25 / 50 / 75 / 100, the LEVEL_BADGE_TIERS
+//     ladder). Tier roles are CUMULATIVE: crossing a tier adds the new
+//     role and keeps the earlier ones — nobody drops a badge they earned.
+//     Applied whenever the link is claimed, on every level-up, and via
+//     the mod-only /link sync. Role IDs are configured as Plugin Map
+//     knobs (empty = that tier has no role). The bot needs Manage Roles.
 
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const fs        = require('fs');
@@ -180,14 +182,6 @@ function _mergeXp(names) {
 
 let _client = null; // set from context.discord.client in init (or test hook)
 
-function _tierForLevel(level) {
-  let tier = null;
-  for (const t of ROLE_TIERS) {
-    if (level >= t && _roles[t]) tier = t; // highest configured tier reached
-  }
-  return tier;
-}
-
 function _guild() {
   const guildId = process.env.DISCORD_GUILD_ID ?? '';
   if (!_client?.guilds?.cache?.get) return null;
@@ -195,15 +189,15 @@ function _guild() {
 }
 
 /**
- * Put the member into the role for their current level tier (and remove
- * any other tier roles they hold). Degrades to a log line when the guild /
- * member / roles aren't reachable — linking and XP still work.
+ * Put the member into the role for EVERY tier they have reached — tier
+ * roles are cumulative, so crossing a tier adds the new role and KEEPS
+ * the earlier ones (nobody drops a badge they earned). Degrades to a log
+ * line when the guild / member / roles aren't reachable — linking and XP
+ * still work.
  */
 async function _applyTierRoles(discordId, level, memberHint = null) {
-  const tier = _tierForLevel(level);
-  if (!tier) return null; // no role configured for this level — fine
-  const roleId = _roles[tier];
-  const otherTiers = ROLE_TIERS.filter(t => t !== tier && _roles[t]);
+  const tiers = ROLE_TIERS.filter(t => level >= t && _roles[t]); // every configured tier reached
+  if (!tiers.length) return null; // no role configured for any reached tier — fine
 
   let member = memberHint;
   try {
@@ -215,20 +209,17 @@ async function _applyTierRoles(discordId, level, memberHint = null) {
     const done = [];
     if (member?.roles?.add) {
       const has = (id) => member.roles.cache?.has?.(id) ?? false;
-      if (!has(roleId)) {
-        await member.roles.add(roleId).catch(e => log.warn('[account-link] role add failed:', e.message));
-        done.push(`+<@&${roleId}>`);
-      }
-      for (const ot of otherTiers) {
-        const or = _roles[ot];
-        if (has(or)) {
-          await member.roles.remove(or).catch(e => log.warn('[account-link] role remove failed:', e.message));
-          done.push(`-<@&${or}>`);
+      for (const tier of tiers) {
+        const roleId = _roles[tier];
+        if (!has(roleId)) {
+          await member.roles.add(roleId).catch(e => log.warn('[account-link] role add failed:', e.message));
+          done.push(`+<@&${roleId}>`);
         }
       }
+      // Cumulative by design: earlier tier roles are never removed.
     }
-    if (done.length) log.info(`[account-link] <@${discordId}> level ${level} → tier ${tier}: ${done.join(' ')}`);
-    return roleId;
+    if (done.length) log.info(`[account-link] <@${discordId}> level ${level} → tiers ${tiers.join('/')}: ${done.join(' ')}`);
+    return tiers.map(t => _roles[t]);
   } catch (e) {
     log.warn(`[account-link] could not sync roles for ${discordId}: ${e.message}`);
     return null;
@@ -298,8 +289,8 @@ async function _claimChat(ident, code, atWho, send) {
   const level = lvl?.getLevel ? lvl.getLevel(canonical) : null;
 
   let roleLine = '';
-  const roleId = await _applyTierRoles(discordId, level ?? 1);
-  if (roleId) roleLine = ` Level ${_tierForLevel(level ?? 1)} role applied in Discord.`;
+  const tierRoles = await _applyTierRoles(discordId, level ?? 1);
+  if (tierRoles?.length) roleLine = ' Level roles applied in Discord.';
 
   log.info(`[account-link] ${ident.platform} name "${ident.name}" linked to ${discordTag} (${discordId}) · canonical "${canonical}"`);
   sendSafe(send, log, `🔗 ${atWho} — linked to ${discordTag}!` +
@@ -441,11 +432,11 @@ async function handleInteraction(interaction) {
       for (const [id, link] of Object.entries(_byDiscord)) {
         try {
           const level = lvl?.getLevel ? lvl.getLevel(link.canonical) : 1;
-          const roleId = await _applyTierRoles(id, level);
-          if (roleId) synced++; else failed++;
+          const tierRoles = await _applyTierRoles(id, level);
+          if (tierRoles?.length) synced++; else failed++;
         } catch { failed++; }
       }
-      return interaction.editReply(`🔄 Role sync done — ${synced} member(s) in their level role, ${failed} without a configured/suitable role.`);
+      return interaction.editReply(`🔄 Role sync done — ${synced} member(s) in their level roles, ${failed} without a configured/suitable role.`);
     }
 
     return interaction.editReply('❌ Unknown subcommand.');
