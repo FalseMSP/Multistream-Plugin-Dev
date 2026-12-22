@@ -1,15 +1,21 @@
 'use strict';
 
 /**
- * issues-59.test.js — TTS on paid support (issue #59).
+ * issues-59.test.js — TTS on paid support (issue #59), queue-first.
  *
- * "TTS (100 bits twitch) … also YT superchat over $1". A qualifying cheer
- * or Super Chat pushes a seq-stamped payload onto the 'tts' overlay
- * section; the standalone /tts page (OBS browser source) speaks it with the
- * browser's speechSynthesis. These tests pin the trigger thresholds, the
- * payload contract, pass-through of paid events (gacha listens to the same
- * messages), the overlay-page registration, and the dashboard test action
- * — all via an updateSection spy, no browser, no network.
+ * "TTS (100 bits twitch) … also YT superchat over $1" — and the follow-up
+ * ask: qualifying events go into a QUEUE the operator reads when they
+ * choose. A cheer or Super Chat lands in the server-side pending queue
+ * (HOLD, the default); the dashboard widget buttons (tts-queue-next /
+ * -all / -clear / -remove / -mode) and /tts queue release or manage it;
+ * each released line is a seq-stamped payload on the 'tts' overlay
+ * section, spoken by the /tts page's speechSynthesis. AUTO mode restores
+ * the original speak-on-arrival behaviour. These tests pin the
+ * thresholds, the queue/release contract, FIFO order, the cap, the kill
+ * switch, pass-through of paid events (gacha listens to the same
+ * messages), the overlay-page registration, the dashboard actions and
+ * the slash command — all via an updateSection spy, no browser, no
+ * network.
  *
  * Run: node test/issues-59.test.js
  */
@@ -18,6 +24,7 @@ require('../src/plugins/discord/hook').ensureDiscordShim();
 
 const assert = require('assert');
 const overlayServer = require('../src/overlay-server');
+const { _handlers } = require('../src/dashboard/actions');
 
 let passed = 0, failed = 0;
 const tests = [];
@@ -70,52 +77,79 @@ function fakeQueue() {
   };
 }
 
+/** A registered dashboard action handler by name (see dashboard/actions.js). */
+const action = (name) => _handlers().get(name);
+
+const cheer = (q, username, amount, message) =>
+  q.reg.donation({ platform: 'twitch', type: 'bits', username, amount, message });
+
+const superchat = (tts, username, amount, message, type = 'superchat') =>
+  tts.processMessage({
+    platform: 'youtube', videoId: 'v1', type,
+    username, channelId: 'c1', message, amount, currency: 'USD',
+  });
+
 const settle = (ms = 20) => new Promise(r => setTimeout(r, ms));
 
-// ── 1. Bits threshold ─────────────────────────────────────────────────────────
+// ── 1. Bits threshold — events queue, release speaks ─────────────────────────
 
-console.log('── #59-1: bits trigger (default 100) ──');
+console.log('── #59-1: bits trigger (default 100) queues, operator reads ──');
 
-test('a 100-bit cheer speaks — payload carries user/text/via/seq', async () => {
+test('a 100-bit cheer waits in the queue — nothing spoken until Read next', async () => {
   const tts = fresh();
   const q = fakeQueue();
   tts.init({ queue: q });
   const spy = spySections();
   try {
-    q.reg.donation({ platform: 'twitch', type: 'bits', username: 'alice', amount: 100, message: 'hello stream' });
+    cheer(q, 'alice', 100, 'hello stream');
     await settle();
-    assert.strictEqual(spy.frames.length, 1, 'exactly one section update');
+    assert.strictEqual(spy.frames.length, 0, 'hold mode: no section update on arrival');
+    assert.strictEqual(tts._queueForTest().length, 1, 'the cheer landed in the queue');
+    const item = tts._queueForTest()[0];
+    assert.strictEqual(item.user, 'alice');
+    assert.ok(item.text.includes('hello stream'), 'message queued');
+    assert.strictEqual(item.via, '100 bits', 'via labels the amount');
+    assert.ok(Number.isInteger(item.id) && item.id > 0, 'queue id present for per-item drop');
+
+    const out = await action('tts-queue-next')({});
+    assert.strictEqual(out.ok, true, 'action succeeds');
+    assert.strictEqual(spy.frames.length, 1, 'exactly one section update on release');
     const f = spy.frames[0];
     assert.strictEqual(f.user, 'alice');
     assert.ok(f.text.includes('hello stream'), 'message spoken');
     assert.strictEqual(f.via, '100 bits', 'via labels the amount');
     assert.ok(Number.isInteger(f.seq) && f.seq > 0, 'seq present for dedupe');
     assert.strictEqual(typeof f.volume, 'number', 'volume flows to the overlay');
+    assert.strictEqual(tts._queueForTest().length, 0, 'queue drained by one');
+    assert.ok(tts._recentForTest().some(r => r.user === 'alice'), 'released line shows in history');
   } finally { spy.restore(); }
 });
 
-test('a 99-bit cheer stays silent', async () => {
+test('a 99-bit cheer is ignored entirely', async () => {
   const tts = fresh();
   const q = fakeQueue();
   tts.init({ queue: q });
   const spy = spySections();
   try {
-    q.reg.donation({ platform: 'twitch', type: 'bits', username: 'bob', amount: 99, message: 'nope' });
+    cheer(q, 'bob', 99, 'nope');
     await settle();
     assert.strictEqual(spy.frames.length, 0, 'below the threshold');
+    assert.strictEqual(tts._queueForTest().length, 0, 'not queued either');
   } finally { spy.restore(); }
 });
 
-test('bits without a message still thank the viewer', async () => {
+test('bits without a message still queue a thank-you', async () => {
   const tts = fresh();
   const q = fakeQueue();
   tts.init({ queue: q });
   const spy = spySections();
   try {
-    q.reg.donation({ platform: 'twitch', type: 'bits', username: 'carol', amount: 500, message: null });
+    cheer(q, 'carol', 500, null);
     await settle();
-    assert.strictEqual(spy.frames.length, 1, 'message-less cheer speaks a thank-you');
-    assert.ok(spy.frames[0].text.toLowerCase().includes('thank'), 'gratitude is spoken: ' + spy.frames[0].text);
+    assert.strictEqual(tts._queueForTest().length, 1, 'message-less cheer queues a thank-you');
+    assert.ok(tts._queueForTest()[0].text.toLowerCase().includes('thank'), 'gratitude is queued: ' + tts._queueForTest()[0].text);
+    await action('tts-queue-next')({});
+    assert.ok(spy.frames[0].text.toLowerCase().includes('thank'), 'and is spoken on release');
   } finally { spy.restore(); }
 });
 
@@ -129,6 +163,7 @@ test('subs and follows never trigger TTS (bits only, per the issue)', async () =
     q.reg.donation({ platform: 'twitch', type: 'resub', username: 'erin', amount: 500, message: 'big resub' });
     await settle();
     assert.strictEqual(spy.frames.length, 0, 'no TTS for non-bits donations');
+    assert.strictEqual(tts._queueForTest().length, 0, 'and nothing queued');
   } finally { spy.restore(); }
 });
 
@@ -139,11 +174,27 @@ test('the bits threshold is a live knob', async () => {
   tts.init({ queue: q });
   const spy = spySections();
   try {
-    q.reg.donation({ platform: 'twitch', type: 'bits', username: 'frank', amount: 200, message: 'under now' });
-    q.reg.donation({ platform: 'twitch', type: 'bits', username: 'grace', amount: 250, message: 'exactly at it' });
+    cheer(q, 'frank', 200, 'under now');
+    cheer(q, 'grace', 250, 'exactly at it');
     await settle();
-    assert.strictEqual(spy.frames.length, 1, 'only the at/above-threshold cheer spoke');
-    assert.strictEqual(spy.frames[0].user, 'grace');
+    assert.strictEqual(tts._queueForTest().length, 1, 'only the at/above-threshold cheer queued');
+    assert.strictEqual(tts._queueForTest()[0].user, 'grace');
+    assert.strictEqual(spy.frames.length, 0, 'still nothing spoken — hold mode');
+  } finally { spy.restore(); }
+});
+
+test('AUTO mode restores speak-on-arrival (the legacy behaviour)', async () => {
+  const tts = fresh();
+  tts._setKnobsForTest({ mode: 'auto' });
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    cheer(q, 'hank', 100, 'right away please');
+    await settle();
+    assert.strictEqual(spy.frames.length, 1, 'auto mode speaks immediately');
+    assert.strictEqual(tts._queueForTest().length, 0, 'nothing left waiting');
+    assert.strictEqual(spy.frames[0].user, 'hank');
   } finally { spy.restore(); }
 });
 
@@ -151,15 +202,14 @@ test('the bits threshold is a live knob', async () => {
 
 console.log('── #59-2: super chat / super sticker trigger (default $1) ──');
 
-test('a $1.50 super chat speaks with the amount as the via label', async () => {
+test('a $1.50 super chat queues with the amount as the via label', async () => {
   const tts = fresh();
   const spy = spySections();
   try {
-    await tts.processMessage({
-      platform: 'youtube', videoId: 'v1', type: 'superchat',
-      username: 'henry', channelId: 'c1', message: 'love the stream', amount: 1.5, currency: 'USD',
-    });
-    await settle();
+    await superchat(tts, 'henry', 1.5, 'love the stream');
+    assert.strictEqual(spy.frames.length, 0, 'hold mode: queued, not spoken');
+    assert.strictEqual(tts._queueForTest().length, 1);
+    await action('tts-queue-next')({});
     assert.strictEqual(spy.frames.length, 1);
     const f = spy.frames[0];
     assert.strictEqual(f.user, 'henry');
@@ -168,32 +218,26 @@ test('a $1.50 super chat speaks with the amount as the via label', async () => {
   } finally { spy.restore(); }
 });
 
-test('a $0.99 super chat stays silent; $1.01 speaks', async () => {
+test('a $0.99 super chat stays silent; $1.01 queues', async () => {
   const tts = fresh();
   const spy = spySections();
   try {
-    await tts.processMessage({
-      platform: 'youtube', videoId: 'v1', type: 'superchat',
-      username: 'iris', message: 'small one', amount: 0.99, currency: 'USD',
-    });
-    assert.strictEqual(spy.frames.length, 0, 'below the dollar threshold');
-    await tts.processMessage({
-      platform: 'youtube', videoId: 'v1', type: 'superchat',
-      username: 'iris', message: 'just over', amount: 1.01, currency: 'USD',
-    });
-    assert.strictEqual(spy.frames.length, 1, 'over the threshold speaks');
+    await superchat(tts, 'iris', 0.99, 'small one');
+    assert.strictEqual(tts._queueForTest().length, 0, 'below the dollar threshold');
+    await superchat(tts, 'iris', 1.01, 'just over');
+    assert.strictEqual(tts._queueForTest().length, 1, 'over the threshold queues');
+    assert.strictEqual(spy.frames.length, 0, 'but nothing spoke yet');
   } finally { spy.restore(); }
 });
 
-test('super stickers above the threshold speak their sticker text', async () => {
+test('super stickers above the threshold queue their sticker text', async () => {
   const tts = fresh();
   const spy = spySections();
   try {
-    await tts.processMessage({
-      platform: 'youtube', videoId: 'v1', type: 'supersticker',
-      username: 'jack', message: 'GOOD LUCK', amount: 2, currency: 'USD',
-    });
-    assert.strictEqual(spy.frames.length, 1);
+    await superchat(tts, 'jack', 2, 'GOOD LUCK', 'supersticker');
+    assert.strictEqual(tts._queueForTest().length, 1);
+    assert.ok(tts._queueForTest()[0].text.includes('GOOD LUCK'));
+    await action('tts-queue-next')({});
     assert.ok(spy.frames[0].text.includes('GOOD LUCK'));
   } finally { spy.restore(); }
 });
@@ -209,47 +253,161 @@ test('paid events ALWAYS pass through — gacha still sees them', async () => {
     const res = await tts.processMessage(msg);
     assert.strictEqual(res.message, msg, 'the exact message object passes through');
     assert.notStrictEqual(res.message, null, 'never suppressed');
-    assert.strictEqual(spy.frames.length, 1, 'and the TTS still fired');
+    assert.strictEqual(spy.frames.length, 0, 'and the TTS only queued it, as designed');
+    assert.strictEqual(tts._queueForTest().length, 1);
   } finally { spy.restore(); }
 });
 
-// ── 3. Payload contract + kill switch ─────────────────────────────────────────
+// ── 3. Payload contract, truncation, cap, kill switch ─────────────────────────
 
-console.log('── #59-3: payload contract, truncation, kill switch ──');
+console.log('── #59-3: payload contract, truncation, queue cap, kill switch ──');
 
-test('long messages are truncated to the knob cap', async () => {
+test('long messages are truncated to the knob cap when queued', async () => {
   const tts = fresh();
   const spy = spySections();
   try {
-    await tts.processMessage({
-      platform: 'youtube', videoId: 'v1', type: 'superchat',
-      username: 'long Larry', message: 'x'.repeat(1000), amount: 10, currency: 'USD',
-    });
-    assert.ok(spy.frames[0].text.length <= 300, 'capped at 300 chars: ' + spy.frames[0].text.length);
+    await superchat(tts, 'long Larry', 10, 'x'.repeat(1000));
+    assert.ok(tts._queueForTest()[0].text.length <= 300, 'capped at 300 chars in the queue: ' + tts._queueForTest()[0].text.length);
+    await action('tts-queue-next')({});
+    assert.ok(spy.frames[0].text.length <= 300, 'and the released frame is capped too');
   } finally { spy.restore(); }
 });
 
-test('the kill switch silences everything without touching the pipeline', async () => {
+test('the queue cap drops the OLDEST waiting message past the knob', async () => {
+  const tts = fresh();
+  tts._setKnobsForTest({ queueMax: 2 });
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    cheer(q, 'alice', 100, 'first');
+    cheer(q, 'bob', 100, 'second');
+    cheer(q, 'carol', 100, 'third');
+    await settle();
+    const queued = tts._queueForTest();
+    assert.strictEqual(queued.length, 2, 'capped at the knob value');
+    assert.strictEqual(queued[0].user, 'bob', 'oldest (alice) dropped, FIFO tail kept');
+    assert.strictEqual(queued[1].user, 'carol');
+    assert.strictEqual(spy.frames.length, 0, 'nothing spoken while holding');
+  } finally { spy.restore(); }
+});
+
+test('the kill switch silences and stops queueing without touching the pipeline', async () => {
   const tts = fresh();
   tts._setKnobsForTest({ enabled: false });
   const q = fakeQueue();
   tts.init({ queue: q });
   const spy = spySections();
   try {
-    q.reg.donation({ platform: 'twitch', type: 'bits', username: 'mina', amount: 1000, message: 'mute test' });
-    const res = await tts.processMessage({
-      platform: 'youtube', videoId: 'v1', type: 'superchat',
-      username: 'mina', message: 'mute test 2', amount: 5, currency: 'USD',
-    });
+    cheer(q, 'mina', 1000, 'mute test');
+    const res = await superchat(tts, 'mina', 5, 'mute test 2');
     await settle();
     assert.strictEqual(spy.frames.length, 0, 'nothing spoken while muted');
+    assert.strictEqual(tts._queueForTest().length, 0, 'nothing queued while muted');
     assert.strictEqual(res.message.type, 'superchat', 'pipeline untouched');
   } finally { spy.restore(); }
 });
 
-// ── 4. Wiring: overlay page, dashboard action ─────────────────────────────────
+test('Read next while muted keeps the message queued instead of dropping it', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    cheer(q, 'nia', 100, 'wait for it');
+    tts._setKnobsForTest({ enabled: false });
+    const out = await action('tts-queue-next')({});
+    assert.strictEqual(out.ok, false, 'release refused while muted');
+    assert.strictEqual(tts._queueForTest().length, 1, 'head restored to the queue');
+    assert.strictEqual(spy.frames.length, 0);
+    tts._setKnobsForTest({ enabled: true });
+    const out2 = await action('tts-queue-next')({});
+    assert.strictEqual(out2.ok, true, 'release works once unmuted');
+    assert.ok(spy.frames[0].text.includes('wait for it'));
+  } finally { spy.restore(); }
+});
 
-console.log('── #59-4: overlay page + dashboard test button ──');
+// ── 4. Queue controls: the dashboard actions ───────────────────────────────────
+
+console.log('── #59-4: queue widget actions + overlay page + test button ──');
+
+test('Read all drains the queue in FIFO order, one seq-stamped frame each', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    cheer(q, 'one', 100, 'first up');
+    await superchat(tts, 'two', 5, 'second up');
+    cheer(q, 'three', 300, 'last up');
+    assert.strictEqual(tts._queueForTest().length, 3);
+
+    const out = await action('tts-queue-all')({});
+    assert.strictEqual(out.ok, true, 'action succeeds');
+    assert.strictEqual(out.count, 3, 'reports how many were read');
+    assert.strictEqual(spy.frames.length, 3, 'one frame per queued message');
+    assert.deepStrictEqual(spy.frames.map(f => f.user), ['one', 'two', 'three'], 'oldest first');
+    assert.deepStrictEqual(spy.frames.map(f => f.seq), [1, 2, 3], 'monotonic release seqs');
+    assert.strictEqual(tts._queueForTest().length, 0, 'queue drained');
+  } finally { spy.restore(); }
+});
+
+test('the per-item drop removes exactly one queued message', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    cheer(q, 'keep-a', 100, 'a');
+    cheer(q, 'drop-me', 100, 'b');
+    cheer(q, 'keep-c', 100, 'c');
+    const ids = tts._queueForTest().map(i => i.id);
+    const out = await action('tts-queue-remove')({ id: ids[1] });
+    assert.strictEqual(out.ok, true);
+    const left = tts._queueForTest();
+    assert.strictEqual(left.length, 2, 'only the middle one dropped');
+    assert.deepStrictEqual(left.map(i => i.user), ['keep-a', 'keep-c']);
+    const out2 = await action('tts-queue-remove')({ id: ids[1] });
+    assert.strictEqual(out2.ok, false, 'dropping it again fails cleanly');
+  } finally { spy.restore(); }
+});
+
+test('Clear drops everything without speaking a word', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    cheer(q, 'one', 100, 'a');
+    cheer(q, 'two', 100, 'b');
+    const out = await action('tts-queue-clear')({});
+    assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.dropped, 2, 'reports the drop count');
+    assert.strictEqual(tts._queueForTest().length, 0);
+    assert.strictEqual(spy.frames.length, 0, 'nothing spoken');
+  } finally { spy.restore(); }
+});
+
+test('the queue-mode action flips hold ⇄ auto', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    const out = await action('tts-queue-mode')({ mode: 'auto' });
+    assert.strictEqual(out.ok, true);
+    assert.strictEqual(out.mode, 'auto');
+    cheer(q, 'live', 100, 'immediate please');
+    await settle();
+    assert.strictEqual(spy.frames.length, 1, 'auto speaks on arrival');
+
+    await action('tts-queue-mode')({ mode: 'hold' });
+    cheer(q, 'later', 100, 'hold this');
+    await settle();
+    assert.strictEqual(spy.frames.length, 1, 'hold queues again — no new frame');
+    assert.strictEqual(tts._queueForTest().length, 1);
+  } finally { spy.restore(); }
+});
 
 test('the /tts overlay page is registered for the Overlays tab', () => {
   const pages = overlayServer.listOverlayPages();
@@ -260,12 +418,9 @@ test('the /tts overlay page is registered for the Overlays tab', () => {
   assert.ok(page.title && page.description, 'titled for the dashboard card');
 });
 
-test('the dashboard tts-test action speaks through the same pipeline', async () => {
+test('the dashboard tts-test action speaks right now, bypassing the queue', async () => {
   const tts = fresh();
-  // The dashboard façade registers actions into dashboard/actions.js;
-  // _handlers() exposes the live registry for exactly this kind of test.
-  const { _handlers } = require('../src/dashboard/actions');
-  const handler = _handlers().get('tts-test');
+  const handler = action('tts-test');
   assert.strictEqual(typeof handler, 'function', 'tts-test registered');
   const spy = spySections();
   try {
@@ -274,6 +429,7 @@ test('the dashboard tts-test action speaks through the same pipeline', async () 
     assert.strictEqual(spy.frames.length, 1);
     assert.strictEqual(spy.frames[0].user, 'Test');
     assert.ok(spy.frames[0].text.includes('overlay wiring check'));
+    assert.strictEqual(tts._queueForTest().length, 0, 'the test line never queues');
     assert.ok(tts._recentForTest().some(r => r.via === 'test'), 'shows up in the widget history');
   } finally { spy.restore(); }
 });
@@ -301,12 +457,13 @@ async function runTts(options, commandName = 'tts') {
   return replies;
 }
 
-test('/tts say speaks through the same pipeline and shares the seq counter', async () => {
+test('/tts say speaks RIGHT NOW through the same pipeline, bypassing the queue', async () => {
   const tts = fresh();
   const q = fakeQueue();
   tts.init({ queue: q });
   const spy = spySections();
   try {
+    cheer(q, 'waiting-walter', 100, 'still waiting');
     const replies = await runTts({ _subcommand: 'say', text: 'overlay wiring check' });
     assert.strictEqual(spy.frames.length, 1, 'exactly one section update');
     const f = spy.frames[0];
@@ -316,10 +473,11 @@ test('/tts say speaks through the same pipeline and shares the seq counter', asy
     assert.strictEqual(f.seq, 1, 'first frame stamps seq 1');
     assert.ok(replies[0].includes('seq #1'), 'reply reports the seq: ' + replies[0]);
     assert.ok(replies[0].includes('volume') && replies[0].includes('rate'), 'reply carries the speech knobs');
-    // Same counter as the paid path: the next cheer speaks under seq 2.
-    q.reg.donation({ platform: 'twitch', type: 'bits', username: 'nina', amount: 100, message: 'paid after debug' });
-    await settle();
-    assert.strictEqual(spy.frames.length, 2, 'cheer also spoke');
+    assert.ok(replies[0].includes('bypassed'), 'reply says the queue was bypassed');
+    assert.strictEqual(tts._queueForTest().length, 1, 'the queued cheer was NOT spoken by /tts say');
+    // Same counter as the paid path: releasing the queue speaks under seq 2.
+    await action('tts-queue-next')({});
+    assert.strictEqual(spy.frames.length, 2, 'queued cheer also spoke');
     assert.strictEqual(spy.frames[1].seq, 2, 'shared monotonic counter');
   } finally { spy.restore(); }
 });
@@ -356,11 +514,11 @@ test('/tts say with no text warns instead of speaking', async () => {
   } finally { spy.restore(); }
 });
 
-test('/tts status dumps the knobs, the last seq and the recent lines', async () => {
+test('/tts status dumps the knobs, the mode, the queue and the recent lines', async () => {
   const tts = fresh();
   const q = fakeQueue();
   tts.init({ queue: q });
-  q.reg.donation({ platform: 'twitch', type: 'bits', username: 'olga', amount: 100, message: 'hi' });
+  cheer(q, 'olga', 100, 'hi');
   await settle();
   const spy = spySections();
   try {
@@ -369,18 +527,20 @@ test('/tts status dumps the knobs, the last seq and the recent lines', async () 
     assert.ok(r.includes('ON'), 'enabled state shown');
     assert.ok(r.includes('100+ bits') && r.includes('$1'), 'thresholds shown');
     assert.ok(/volume 1/.test(r) && /rate 1/.test(r) && /cap 300 chars/.test(r), 'speech knobs shown');
-    assert.ok(r.includes('seq #1'), 'last seq shown');
-    assert.ok(r.includes('olga') && r.includes('100 bits'), 'recent line names who spoke and why');
+    assert.ok(r.includes('HOLD'), 'queue mode shown');
+    assert.ok(r.includes('1 waiting'), 'queue depth shown');
+    assert.ok(r.includes('seq #0'), 'last seq shown (nothing released yet)');
     assert.strictEqual(spy.frames.length, 0, 'status only reports — nothing spoken');
   } finally { spy.restore(); }
 });
 
-test('/tts stop pushes a stop frame with a fresh seq and keeps history', async () => {
+test('/tts stop pushes a stop frame with a fresh seq and keeps the pending queue', async () => {
   const tts = fresh();
   const q = fakeQueue();
   tts.init({ queue: q });
-  q.reg.donation({ platform: 'twitch', type: 'bits', username: 'pete', amount: 100, message: 'hello' });
-  await settle();
+  cheer(q, 'pete', 100, 'hello');        // queued, no seq spent yet
+  await action('tts-queue-next')({});    // seq 1
+  cheer(q, 'quinn', 100, 'later');       // still waiting
   const spy = spySections();
   try {
     const replies = await runTts({ _subcommand: 'stop' });
@@ -388,8 +548,91 @@ test('/tts stop pushes a stop frame with a fresh seq and keeps history', async (
     assert.strictEqual(spy.frames[0].seq, 2, 'fresh seq after the spoken one');
     assert.strictEqual(spy.frames[0].stop, true, 'flagged as a stop');
     assert.strictEqual(spy.frames[0].text, undefined, 'no text rides the stop frame');
-    assert.ok(/stopped/i.test(replies[0]) && replies[0].includes('seq #2'), 'reply confirms the flush');
+    assert.ok(/stopped/i.test(replies[0]), 'reply confirms the flush');
+    assert.ok(replies[0].includes('still wait'), 'reply says the pending queue survived');
+    assert.strictEqual(tts._queueForTest().length, 1, 'queued line untouched by stop');
     assert.strictEqual(tts._recentForTest().length, 1, 'spoken history preserved for the widget');
+  } finally { spy.restore(); }
+});
+
+// ── 6. /tts queue — the moderation mirror of the widget ───────────────────────
+
+console.log('── #59-6: /tts queue subcommand ──');
+
+test('/tts queue with no action peeks at the queue without speaking', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  cheer(q, 'rita', 100, 'peek at me');
+  const spy = spySections();
+  try {
+    const replies = await runTts({ _subcommand: 'queue' });
+    const r = replies[0];
+    assert.ok(r.includes('HOLD'), 'mode shown');
+    assert.ok(r.includes('1 waiting'), 'depth shown');
+    assert.ok(r.includes('rita') && r.includes('peek at me'), 'head of the queue listed');
+    assert.strictEqual(spy.frames.length, 0, 'peek only reports');
+  } finally { spy.restore(); }
+});
+
+test('/tts queue next reads the head, /tts queue all drains the rest', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  cheer(q, 'sam', 100, 'first');
+  cheer(q, 'tina', 100, 'second');
+  const spy = spySections();
+  try {
+    let replies = await runTts({ _subcommand: 'queue', action: 'next' });
+    assert.strictEqual(spy.frames.length, 1);
+    assert.strictEqual(spy.frames[0].user, 'sam', 'oldest read first');
+    assert.ok(replies[0].includes('seq #1') && replies[0].includes('1 still waiting'), 'reply reports the read and what is left: ' + replies[0]);
+
+    replies = await runTts({ _subcommand: 'queue', action: 'all' });
+    assert.strictEqual(spy.frames.length, 2);
+    assert.strictEqual(spy.frames[1].user, 'tina');
+    assert.ok(/read 1 queued message/i.test(replies[0]), 'drain reply: ' + replies[0]);
+    assert.strictEqual(tts._queueForTest().length, 0);
+  } finally { spy.restore(); }
+});
+
+test('/tts queue clear drops without reading; empty queue replies say so', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  cheer(q, 'uma', 100, 'a');
+  cheer(q, 'vic', 100, 'b');
+  const spy = spySections();
+  try {
+    let replies = await runTts({ _subcommand: 'queue', action: 'clear' });
+    assert.ok(/dropped 2/i.test(replies[0]), 'clear reply: ' + replies[0]);
+    assert.strictEqual(spy.frames.length, 0);
+
+    replies = await runTts({ _subcommand: 'queue', action: 'next' });
+    assert.ok(/nothing waiting/i.test(replies[0]), 'empty next reply: ' + replies[0]);
+    replies = await runTts({ _subcommand: 'queue', action: 'all' });
+    assert.ok(/nothing waiting/i.test(replies[0]), 'empty all reply: ' + replies[0]);
+  } finally { spy.restore(); }
+});
+
+test('/tts queue hold/auto flips the mode from Discord', async () => {
+  const tts = fresh();
+  const q = fakeQueue();
+  tts.init({ queue: q });
+  const spy = spySections();
+  try {
+    let replies = await runTts({ _subcommand: 'queue', action: 'auto' });
+    assert.ok(/auto mode/i.test(replies[0]), 'auto reply: ' + replies[0]);
+    cheer(q, 'wade', 100, 'immediate');
+    await settle();
+    assert.strictEqual(spy.frames.length, 1, 'speaks on arrival in auto');
+
+    replies = await runTts({ _subcommand: 'queue', action: 'hold' });
+    assert.ok(/hold mode/i.test(replies[0]), 'hold reply: ' + replies[0]);
+    cheer(q, 'xena', 100, 'queued');
+    await settle();
+    assert.strictEqual(spy.frames.length, 1, 'hold queues again — no new frame');
+    assert.strictEqual(tts._queueForTest().length, 1);
   } finally { spy.restore(); }
 });
 
@@ -401,7 +644,7 @@ test('/tts is mod-gated like /grantcolor and claims only its own command', async
   assert.strictEqual(json.default_member_permissions, String(PermissionFlagsBits.ModerateMembers),
     'moderator-gated by default, like /grantcolor');
   const sub = json.options.map((o) => o.name).sort();
-  assert.deepStrictEqual(sub, ['say', 'status', 'stop'], 'three debug subcommands');
+  assert.deepStrictEqual(sub, ['queue', 'say', 'status', 'stop'], 'four debug subcommands');
   // Foreign commands must fall through to other plugins.
   const { _buildFakeInteraction } = require('../src/dashboard/command-dispatch');
   const replies = [];

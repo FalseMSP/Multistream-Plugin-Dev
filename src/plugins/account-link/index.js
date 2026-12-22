@@ -7,13 +7,22 @@
 // "some method to link twitch / yt / discord … then make it so people get
 // roles based on their level in discord."
 //
-// Flow (code exchange, the standard account-link handshake):
-//   1. A viewer types !link on Twitch or YouTube chat → the plugin issues a
-//      one-time code (10 min expiry) and tells them to take it to Discord.
-//   2. They run /link code: ABC123 in the Discord server → their Discord
-//      account is linked to that chat identity. Multiple chat identities
-//      (a Twitch AND a YouTube name) can be attached to one Discord
-//      account, and /link status, /link unlink and !unlink manage the link.
+// Flow (private issue → chat claim, the Discord-account-proof handshake):
+//   1. A member runs /link start in the Discord server → the reply is
+//      EPHEMERAL (only they see it) and carries a one-time code (10 min
+//      expiry) bound to their Discord account.
+//   2. They type !link <code> on Twitch or YouTube chat → that chat
+//      identity is linked to the issuing Discord account. Multiple chat
+//      identities (a Twitch AND a YouTube name) can be attached to one
+//      Discord account, and /link status, /link unlink and !unlink manage
+//      the link.
+//
+// Why this direction: the code proves the DISCORD account without ever
+// being posted publicly (the ephemeral reply is invisible to everyone
+// else), and the !link message proves the chat identity because only the
+// chat account can send from it. Claiming with someone else's code simply
+// attaches YOUR chat identity to THEIR Discord account — one-time codes
+// and the 10-minute window keep that harmless.
 //
 // What linking DOES:
 //   • XP unification — linked chat identities resolve to one canonical
@@ -88,10 +97,13 @@ try {
 } catch { /* missing or corrupt — start fresh */ }
 
 // ── Link-code registry (in-memory, one-time, 10 min) ───────────────────────────
+//
+// The code is issued to a DISCORD account by /link start (ephemeral reply)
+// and claimed from CHAT with !link <code>. Code → issuing Discord account.
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no I/L/O/0/1 confusables
-const _codes = new Map(); // code → { platform, key, name, expires }
+const _codes = new Map(); // code → { discordId, discordTag, expires }
 
 function _newCode() {
   for (;;) {
@@ -105,6 +117,20 @@ function _pruneCodes(now = Date.now()) {
   for (const [code, entry] of _codes) {
     if (entry.expires <= now) _codes.delete(code);
   }
+}
+
+/** /link start: mint a one-time code bound to this Discord account. */
+function _issue(discordId, discordTag) {
+  _pruneCodes();
+  // One live code per Discord account — re-running /link start invalidates
+  // the previous code so there is never doubt about which one to type.
+  for (const [c, entry] of _codes) {
+    if (entry.discordId === discordId) _codes.delete(c);
+  }
+  const code = _newCode();
+  _codes.set(code, { discordId, discordTag, expires: Date.now() + CODE_TTL_MS });
+  log.info(`[account-link] issued code ${code} to ${discordTag} (${discordId})`);
+  return code;
 }
 
 // ── Leveling unification ──────────────────────────────────────────────────────
@@ -216,16 +242,36 @@ function _linkOf(name) {
   return discordId ? { discordId, link: _byDiscord[discordId] } : null;
 }
 
-async function _claim(discordId, discordTag, code, memberHint = null) {
+/**
+ * !link <code> from chat: link THIS chat identity to the Discord account
+ * that issued the code. The code entry is consumed on any successful link
+ * (one-time); an identity already linked to the same account keeps the
+ * code alive so the member can still link their other platform with it.
+ */
+async function _claimChat(ident, code, atWho, send) {
   _pruneCodes();
-  const entry = _codes.get(String(code ?? '').trim().toUpperCase());
-  if (!entry) return { ok: false, error: 'Unknown or expired code. Type !link in Twitch / YouTube chat for a fresh one.' };
-  _codes.delete(code); // one-time use
+  const normalized = String(code ?? '').trim().toUpperCase();
+  const entry = _codes.get(normalized);
+  if (!entry) {
+    sendSafe(send, log, `🔗 ${atWho} — unknown or expired code. Run /link start in Discord for a fresh one.`);
+    return null;
+  }
 
-  let link = _byDiscord[discordId] ?? { platforms: {}, names: [], canonical: null, since: new Date().toISOString() };
-  const lower = entry.name.toLowerCase();
+  const discordId  = entry.discordId;
+  const discordTag = entry.discordTag;
+  const lower      = ident.name.toLowerCase();
 
-  // The chat identity moves to THIS discord account if it was linked elsewhere.
+  // Already linked to the same Discord account → say so without burning
+  // the code; the member may still need it on their other platform.
+  if (_byName.get(lower) === discordId) {
+    sendSafe(send, log, `🔗 ${atWho} — this ${ident.platform} identity is already linked to ${discordTag}. Try the code on a platform you haven't linked yet.`);
+    return null;
+  }
+
+  _codes.delete(normalized); // one-time use
+
+  // The chat identity moves to the issuing Discord account if it was
+  // linked elsewhere (e.g. the viewer switched Discord accounts).
   const previous = _byName.get(lower);
   if (previous && previous !== discordId) {
     const prevLink = _byDiscord[previous];
@@ -235,10 +281,11 @@ async function _claim(discordId, discordTag, code, memberHint = null) {
       if (plat) delete prevLink.platforms[plat[0]];
       if (prevLink.names.length === 0) delete _byDiscord[previous];
     }
-    log.info(`[account-link] ${entry.platform} name "${entry.name}" moved from discord ${previous} to ${discordId}`);
+    log.info(`[account-link] ${ident.platform} name "${ident.name}" moved from discord ${previous} to ${discordId}`);
   }
 
-  link.platforms[entry.platform] = entry.name;
+  let link = _byDiscord[discordId] ?? { platforms: {}, names: [], canonical: null, since: new Date().toISOString() };
+  link.platforms[ident.platform] = ident.name;
   if (!link.names.includes(lower)) link.names.push(lower);
   _byDiscord[discordId] = link;
   _rebuildIndex();
@@ -251,23 +298,18 @@ async function _claim(discordId, discordTag, code, memberHint = null) {
   const level = lvl?.getLevel ? lvl.getLevel(canonical) : null;
 
   let roleLine = '';
-  const roleId = await _applyTierRoles(discordId, level ?? 1, memberHint);
-  if (roleId) roleLine = ` They now hold the level ${_tierForLevel(level ?? 1)} role <@&${roleId}>.`;
+  const roleId = await _applyTierRoles(discordId, level ?? 1);
+  if (roleId) roleLine = ` Level ${_tierForLevel(level ?? 1)} role applied in Discord.`;
 
-  const plats = Object.entries(link.platforms).map(([p, n]) => `${p}: ${n}`).join(' · ');
-  log.info(`[account-link] ${discordTag} (${discordId}) linked — ${plats} · canonical "${canonical}"`);
-  return {
-    ok: true,
-    lines: [
-      `✅ Linked! ${plats}`,
-      level != null ? `Your linked accounts share XP — you are **level ${level}**.${roleLine}` : '',
-    ].filter(Boolean),
-  };
+  log.info(`[account-link] ${ident.platform} name "${ident.name}" linked to ${discordTag} (${discordId}) · canonical "${canonical}"`);
+  sendSafe(send, log, `🔗 ${atWho} — linked to ${discordTag}!` +
+    (level != null ? ` Your linked accounts share XP — you are level ${level}.${roleLine}` : ''));
+  return { discordId, canonical, level };
 }
 
 function _unlinkDiscord(discordId) {
   const link = _byDiscord[discordId];
-  if (!link) return { ok: false, error: 'You have no linked accounts. Type !link in Twitch / YouTube chat to start.' };
+  if (!link) return { ok: false, error: 'You have no linked accounts. Run /link start, then type !link <code> in Twitch / YouTube chat.' };
   delete _byDiscord[discordId];
   _rebuildIndex();
   _scheduleSave();
@@ -275,10 +317,11 @@ function _unlinkDiscord(discordId) {
   return { ok: true, lines: [`✅ Unlinked ${Object.values(link.platforms).join(' · ')}. Your XP stays put.`] };
 }
 
-// ── Chat side: !link / !unlink ────────────────────────────────────────────────
+// ── Chat side: !link <code> / !unlink ─────────────────────────────────────────
 
 const CMD_LINK   = /^!link\b/i;
 const CMD_UNLINK = /^!unlink\s*$/i;
+const CODE_ARG   = /^!link\s+([A-Z2-9]{6})\s*$/i; // case-insensitive; normalised on claim
 
 function _identityOf(msg) {
   // Same keying as viewer-registry (issue #51): stable platform ids when
@@ -320,35 +363,30 @@ async function processMessage(msg) {
     return { message: null };
   }
 
-  // !link — issue a code unless this identity is already linked.
-  const ident = _identityOf(msg);
-  const existing = _linkOf(ident.name);
-  if (existing) {
-    const plats = Object.entries(existing.link.platforms).map(([p, n]) => `${p} ${n}`).join(' · ');
-    sendSafe(send, log, `🔗 ${atWho} — already linked (${plats}). Manage with /link status or /link unlink in Discord.`);
+  // !link <code> — claim a code issued by /link start in Discord.
+  const m = text.match(CODE_ARG);
+  if (!m) {
+    sendSafe(send, log, `🔗 ${atWho} — run /link start in Discord to get your one-time code, then type !link <code> here to link this chat identity.`);
     return { message: null };
   }
 
-  _pruneCodes();
-  const code = _newCode();
-  _codes.set(code, { platform: ident.platform, key: ident.key, name: ident.name, expires: Date.now() + CODE_TTL_MS });
-  log.info(`[account-link] issued code to ${who} (${ident.platform}${ident.key ? ` ${ident.key}` : ' (name-keyed)'})`);
-  sendSafe(send, log, `🔗 ${atWho} — your link code is ${code}. Join the Discord and run /link code: ${code} (expires in 10 minutes).`);
+  const ident = _identityOf(msg);
+  await _claimChat(ident, m[1], atWho, send);
   return { message: null };
 }
 
 // ── Discord side: /link slash command ─────────────────────────────────────────
+//
+// start/status/unlink are open to every member (the start reply is
+// EPHEMERAL — only the invoking member ever sees their code); sync is
+// mod-gated because it touches every linked member's roles.
 
 const command = new SlashCommandBuilder()
   .setName('link')
   .setDescription('Link your Twitch / YouTube chat identity to Discord (issue #62)')
   .addSubcommand(sub => sub
-    .setName('code')
-    .setDescription('Claim a link code from !link in Twitch / YouTube chat')
-    .addStringOption(o => o
-      .setName('code')
-      .setDescription('The 6-character code from !link')
-      .setRequired(true)))
+    .setName('start')
+    .setDescription('Get a one-time link code (visible only to you)'))
   .addSubcommand(sub => sub
     .setName('status')
     .setDescription('Show your linked accounts and level'))
@@ -361,21 +399,24 @@ const command = new SlashCommandBuilder()
 
 async function handleInteraction(interaction) {
   if (interaction.commandName !== 'link') return false;
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ ephemeral: true }); // replies stay private to the member
   const sub = interaction.options.getSubcommand();
   const discordId   = interaction.user?.id ?? '';
   const discordTag = interaction.user?.tag ?? discordId;
   if (!discordId) return interaction.editReply('⚠️ No Discord user on this interaction — /link must be run in Discord.');
 
   try {
-    if (sub === 'code') {
-      const result = await _claim(discordId, discordTag, interaction.options.getString('code'), interaction.member ?? null);
-      return interaction.editReply(result.ok ? result.lines.join('\n') : `❌ ${result.error}`);
+    if (sub === 'start') {
+      const code = _issue(discordId, discordTag);
+      return interaction.editReply(
+        `🔗 Your link code: **${code}**\n` +
+        `Type \`!link ${code}\` in Twitch or YouTube chat within 10 minutes — that chat identity will be linked to this Discord account.\n` +
+        `(Only you can see this message. The code is one-time and expires in 10 minutes.)`);
     }
 
     if (sub === 'status') {
       const link = _byDiscord[discordId];
-      if (!link) return interaction.editReply('No linked accounts yet. Type !link in Twitch / YouTube chat for a code, then /link code here.');
+      if (!link) return interaction.editReply('No linked accounts yet. Run /link start for a code, then type !link <code> in Twitch / YouTube chat.');
       const lvl = _lvl();
       const level = lvl?.getLevel ? lvl.getLevel(link.canonical) : null;
       const plats = Object.entries(link.platforms).map(([p, n]) => `• ${p}: ${n}`).join('\n');
@@ -391,7 +432,7 @@ async function handleInteraction(interaction) {
     }
 
     if (sub === 'sync') {
-      // Public command, mod-gated subcommand (the claim/status/unlink
+      // Public command, mod-gated subcommand (the start/status/unlink
       // subcommands must stay open to every viewer).
       const allowed = interaction.memberPermissions?.has?.(PermissionFlagsBits.ManageRoles);
       if (!allowed) return interaction.editReply('❌ /link sync is mod-only.');
@@ -452,9 +493,9 @@ function init(context) {
 
 function onChatReady(chatReply) {
   _chatReply = chatReply;
-  commandsList.registerCommand('!link', 'Get a code to link your chat identity to Discord (level roles)', { dynamic: true });
+  commandsList.registerCommand('!link', 'Link this chat identity to Discord — get your code with /link start in Discord first', { dynamic: true });
   commandsList.registerCommand('!unlink', 'Remove your account link (XP is kept)', { dynamic: true });
-  log.info('[account-link] !link / !unlink registered on Twitch + YouTube.');
+  log.info('[account-link] !link <code> / !unlink registered on Twitch + YouTube.');
 }
 
 // ── Export ────────────────────────────────────────────────────────────────────
@@ -491,5 +532,5 @@ module.exports = {
   _setRoleForTest(tier, roleId) { _roles[tier] = String(roleId ?? '').trim(); },
   _linksForTest() { return JSON.parse(JSON.stringify(_byDiscord)); },
   _codesForTest() { return _codes; },
-  _claimForTest: (discordId, tag, code, memberHint) => _claim(discordId, tag, code, memberHint),
+  _issueForTest: (discordId, discordTag) => _issue(discordId, discordTag),
 };

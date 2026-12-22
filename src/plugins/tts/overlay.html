@@ -59,8 +59,11 @@
   'use strict';
 
   var SECTION   = 'tts';
-  var MAX_QUEUE = 8;   // beyond this, drop — a hype train must not stack
-                       // minutes of unread speech on the overlay
+  // Beyond this many pending utterances, drop — a raid must not stack
+  // minutes of unread speech. The server sends its queueMax knob on
+  // every frame (it also caps the server-side pending queue); fall
+  // back to 50 when a frame omits it.
+  var MAX_QUEUE_DEFAULT = 50;
 
   var seen      = {}; // seq → true (SSE replays the last section data on
                       // every reconnect; never speak a seq twice)
@@ -99,7 +102,9 @@
   function speak(data) {
     if (!window.speechSynthesis || typeof SpeechSynthesisUtterance !== 'function') return;
 
-    if (queued >= MAX_QUEUE) return; // protect the overlay from stacking
+    var maxQueue = Math.min(500, Math.max(1, Math.round(
+      Number(data.queueMax) > 0 ? Number(data.queueMax) : MAX_QUEUE_DEFAULT)));
+    if (queued >= maxQueue) return; // protect the overlay from stacking
 
     // Trust the server's truncation, but never the network: cap again here.
     var text = String(data.text || '').slice(0, Math.max(50, (data.maxChars || 300) + 200));

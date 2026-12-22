@@ -20,8 +20,8 @@ Current inbuilt plugins:
 - GD Level Requests -> exactly what it sounds like
 - Stream Stats -> live Twitch viewcount widget (graph over time, freezes when the stream ends, CSV export); exposes the active game + viewer state to every plugin via `context.streamInfo`
 - Clip -> `!clip` on Twitch or YouTube creates a Twitch clip of the live moment and posts the link back to that chat (issue #57)
-- TTS -> qualifying paid support is read aloud on stream: Twitch bits (default 100+) and YouTube Super Chats / Super Stickers over the threshold (default $1) — browser speech engine in an OBS overlay page, with a dashboard Test button (issue #59)
-- Account Link -> `!link` in chat + `/link` on Discord tie a viewer's Twitch / YouTube / Discord identities into one: linked names share ONE leveling XP pool, and Discord members gain roles for their level tier (issue #62)
+- TTS -> qualifying paid support queues up and is read aloud on stream only when you choose: Twitch bits (default 100+) and YouTube Super Chats / Super Stickers over the threshold (default $1) land in a hold queue you release from the dashboard widget (Read next / Read all / drop / Clear / Hold-Auto) or /tts queue — browser speech engine in an OBS overlay page, with a dashboard Test button (issue #59)
+- Account Link -> `/link start` in Discord replies privately (ephemeral) with a one-time code; `!link <code>` in Twitch/YouTube chat ties that chat identity to the issuing Discord account: linked names share ONE leveling XP pool, and Discord members gain roles for their level tier (issue #62)
 
 ---
 
@@ -590,84 +590,126 @@ restarts like every other knob.
 
 ## Issue #59 — TTS for paid support
 
-### Bits and Super Chats, read aloud on stream
+### Bits and Super Chats, queued and read aloud when YOU choose
 
 The classic "text-to-speech donation" feature, built on what the browser
-already ships: a Twitch cheer of **100 bits or more** (the issue's ask) or
-a YouTube **Super Chat / Super Sticker over $1** pushes the message onto the
-`tts` overlay section over SSE, and the standalone `/tts` overlay page
-speaks it with the **Web Speech API** — no external TTS service, no API
-keys, no per-use cost. Load it as an OBS browser source (1920×1080,
-transparent); it appears in the dashboard's **Overlays** tab like every
-registered page, with a live preview that speaks on real events.
+already ships — plus the follow-up ask: paid TTS must not interrupt the
+stream the moment it arrives. A Twitch cheer of **100 bits or more** (the
+issue's ask) or a YouTube **Super Chat / Super Sticker over $1** now lands
+in a server-side **queue** instead of speaking straight away. Nothing is
+read aloud until the operator releases the queue — from the **TTS
+dashboard widget** or the `/tts queue` command. Speech itself is the
+**Web Speech API** on the standalone `/tts` overlay page — no external
+TTS service, no API keys, no per-use cost. Load it as an OBS browser
+source (1920×1080, transparent); it appears in the dashboard's
+**Overlays** tab like every registered page, with a live preview.
 
-The overlay is deliberate about stream-safety: every event carries a
-monotonic `seq` so an SSE reconnect replay never double-speaks, utterances
-queue through the browser's own speech queue (a hype train reads in order,
-not on top of each other), the queue is capped at 8 pending utterances so a
-raid cannot stack minutes of unread speech, and messages are truncated to
-a configurable cap (default 300 characters). While a message is spoken, a
+**HOLD** is the default mode: every qualifying event queues, and you
+decide when it gets used. **AUTO** restores the original
+speak-on-arrival behaviour for the old-school feel. The widget is the
+cockpit:
+
+- **Read next** — speaks the oldest queued message and takes it off the
+  queue.
+- **Read all** — drains the whole queue, oldest first.
+- **✕ per item** — drop a single queued message without reading it.
+- **Clear** — drop everything waiting.
+- **Hold / Auto toggle** — flip the mode mid-stream (also a Plugin Map
+  knob, `TTS_QUEUE_MODE`).
+- **Test** — speaks a line right now through the same pipeline,
+  bypassing the queue (it is a wiring check, not a donation).
+
+The badge sums up the state at a glance: `HOLD · 3 waiting` (accent red
+when something is waiting), `HOLD` (amber, empty), `AUTO` (green) or
+`MUTED` (kill switch). The queue is capped (default 50,
+`TTS_QUEUE_MAX`) — past the cap the oldest queued message is dropped,
+and the cap also bounds the overlay's pending-utterance stack so a raid
+cannot stack minutes of unread speech.
+
+The overlay is deliberate about stream-safety: every RELEASED event
+carries a monotonic `seq` (stamped at release time, so reconnect replays
+never re-speak something still waiting server-side) and an SSE reconnect
+never double-speaks a `seq` the page already saw. Utterances queue
+through the browser's own speech queue (a "Read all" reads in order, not
+on top of each other), and messages are truncated to a configurable cap
+(default 300 characters) at enqueue time. While a message is spoken, a
 small caption card (bottom-left, event-feed styling) shows who paid and
-what they said, fading out after the speech ends. The Test button on the
-dashboard widget fires a real utterance through the exact same pipeline,
-so wiring is verifiable before going live.
+what they said, fading out after the speech ends.
 
 Every knob is live-editable from the Plugin Map (no restart): the bits
 threshold, the Super Chat threshold in dollars, volume, speech rate, the
 voice (substring match against the browser's installed voices, e.g.
-`Google UK English Female`), the character cap, and a **kill switch** that
-silences everything mid-stream. Subs, follows and plain chat never trigger
-TTS — only the paid events the issue names, and paid events always pass
-through the pipeline untouched so gacha and the event feed still see them.
+`Google UK English Female`), the character cap, the queue mode, the
+queue cap, and a **kill switch** that silences everything mid-stream
+(while muted, events neither queue nor speak; a release attempt keeps
+the message queued). Subs, follows and plain chat never trigger TTS —
+only the paid events the issue names, and paid events always pass
+through the pipeline untouched so gacha and the event feed still see
+them.
 
-### /tts — debugging the overlay
+### /tts — debugging the overlay and working the queue
 
 The TTS pipeline is debuggable from the moderation side without waiting
 for a paid event: **`/tts`** works as a real Discord slash command and in
 the dashboard's **"/" command panel** (the same surface as `/grantcolor`),
 moderator-gated because it speaks on stream.
 
-- **`/tts say text:<words>`** — speaks through the **exact same pipeline**
-  as a qualifying cheer: the kill switch, character cap and every
-  volume/rate/voice knob applies, and the reply reports the `seq` the
-  utterance was stamped under (plus a note when the text was cut to the
-  cap). If the overlay stayed silent, the reply points at the OBS browser
-  source.
+- **`/tts say text:<words>`** — speaks RIGHT NOW through the exact same
+  speech pipeline as a released cheer: the kill switch, character cap
+  and every volume/rate/voice knob applies, and the reply reports the
+  `seq` the utterance was stamped under (plus a note when the text was
+  cut to the cap). It deliberately bypasses the pending queue — it is
+  a debug tool — and the reply says so. If the overlay stayed silent,
+  the reply points at the OBS browser source.
+- **`/tts queue action:<next|all|clear|hold|auto>`** — the moderation
+  mirror of the widget: `next` reads the head of the queue, `all`
+  drains it, `clear` drops it without reading, `hold`/`auto` flip the
+  mode. Without an action it just peeks: mode, depth and the first five
+  waiting lines.
 - **`/tts status`** — dumps the whole state: enabled/kill-switch, both
-  thresholds, volume, rate, cap, voice, the last `seq`, and the recent
-  spoken lines (who, why, what).
+  thresholds, queue mode and depth, volume, rate, cap, voice, the last
+  `seq`, and the recent spoken lines (who, why, what).
 - **`/tts stop`** — cuts current speech and flushes the overlay queue: a
   `stop` frame rides the same seq-stamped SSE channel as speech, so the
-  browser source cancels pending utterances and hides the caption. It is
-  a one-shot flush, not a mute — new events keep speaking unless the
-  "TTS enabled" knob is off.
+  browser source cancels pending utterances and hides the caption. Your
+  server-side pending queue is untouched — it is a one-shot flush of
+  what is currently speaking, not a mute; new events keep queueing per
+  the mode unless the "TTS enabled" knob is off.
 
 ### Setup
 
 Nothing to set up beyond loading the overlay: thresholds default to the
-issue's numbers (100 bits, $1). Environment variables (`TTS_ENABLED`,
-`TTS_BITS_THRESHOLD`, `TTS_SUPERCHAT_THRESHOLD_USD`, `TTS_VOLUME`,
-`TTS_RATE`, `TTS_MAX_CHARS`, `TTS_VOICE`) act as boot-time defaults and
-are documented in `.env.example`; the Plugin Map values persist across
-restarts. Anonymous/empty cheers still get a spoken thank-you.
+issue's numbers (100 bits, $1) and the queue starts in HOLD mode.
+Environment variables (`TTS_ENABLED`, `TTS_BITS_THRESHOLD`,
+`TTS_SUPERCHAT_THRESHOLD_USD`, `TTS_VOLUME`, `TTS_RATE`, `TTS_MAX_CHARS`,
+`TTS_VOICE`, `TTS_QUEUE_MODE`, `TTS_QUEUE_MAX`) act as boot-time defaults
+and are documented in `.env.example`; the Plugin Map values persist
+across restarts. Anonymous/empty cheers still get a spoken thank-you,
+and the pending queue lives in memory — a restart mid-stream drops what
+was still waiting, so read the queue before restarting the bot.
 
 ## Issue #62 — account linking + level roles
 
-### !link in chat, /link on Discord
+### /link start in Discord, !link <code> in chat
 
-One viewer, three identities, one profile. The handshake is the standard
-code exchange: a viewer types **`!link`** on Twitch or YouTube and gets a
-one-time 6-character code (10-minute expiry, no confusable characters);
-they then run **`/link code: ABC123`** in the Discord server. Their chat
-identity — keyed by the stable platform id (`twitch:<user-id>` /
+One viewer, three identities, one profile. The handshake is the private
+issue → chat claim: a member runs **`/link start`** in the Discord server
+and gets a **one-time 6-character code in an ephemeral reply** — only
+they ever see it, nothing is posted to a channel. They then type
+**`!link ABC123`** on Twitch or YouTube chat, and that chat identity —
+keyed by the stable platform id (`twitch:<user-id>` /
 `youtube:<channelId>`, the same keys viewer-registry uses) so renames
-don't break it — is linked to their Discord account. A Discord account can
-hold several chat identities (their Twitch AND YouTube names), managed
-with **`/link status`**, **`/link unlink`**, and the chat-side
-**`!unlink`**, which removes just the sender's identity. Claiming a code
-that belongs to an identity already on another Discord account moves it —
-codes are one-time and single-purpose, exactly the trust level of the rest
-of the chat pipeline. Links persist in `account-link.json`.
+don't break it — is linked to the issuing Discord account. A Discord
+account can hold several chat identities (their Twitch AND YouTube
+names, one code per platform — `/link start` again for the second),
+managed with **`/link status`**, **`/link unlink`**, and the chat-side
+**`!unlink`**, which removes just the sender's identity. Claiming with a
+code whose identity already sits on another Discord account moves it —
+codes are one-time and single-purpose, and an identity already linked to
+the same account is told so *without* burning the code (it stays live
+for the member's other platform). Links persist in `account-link.json`.
+Bare **`!link`** in chat points at the flow instead of issuing anything
+— codes only ever come from the private `/link start` reply.
 
 **XP unification** — the payoff: leveling gained a canonical-name hook
 (`setCanonicalNameResolver`) that account-link feeds. Every linked chat
