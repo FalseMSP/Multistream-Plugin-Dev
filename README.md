@@ -402,22 +402,33 @@ of rendering the literal string.
 
 Granting a color now means more than forcing it onto someone — the grant
 **lands in the recipient's own `!color` listing**, and it works for custom
-**solid hex colors** too, not just gradients. Each `colors.json` entry
-carries the gift as `grant` (`grad:sunset` or `#50C878`); a holder's bare
-`!color` (or the new `!colors` alias) shows the usual palette line plus a
-second line — `🎁 Your granted color: … — !color <grant> to wear it` — with
-the exact spelling to type. Wearing it from the menu works for gradients
-(`!color sunset`) and hex (`!color #50C878`, `!color 50c878`), keeps source
-`'granted'` so the gift still outranks the Twitch-native default and stays
-on the plugin map's granted list, and a plain palette pick no longer erases
-the grant — the viewer can switch back to their gift any time. The panel's
-grant row (fullscreen map → `user-colors` → *Gradient colors*) grew a
-`#hex` field posting the new `grant-color` action; custom hex rows render
-as solid colored chips in the granted list. Revoke (✕) takes the gift back
-while leaving a palette pick the viewer made on their own untouched, and
-pre-#60 `colors.json` files migrate transparently — a legacy
-`{ color: 'grad:sunset', source: 'granted' }` entry gains its menu slot on
-load. One grant slot per viewer: gifting again replaces the previous grant.
+**solid hex colors** too, not just gradients. Grants are managed with the
+**`/grantcolor` slash command** (since #60b — works as a real Discord
+command AND in the dashboard's `/` command panel, moderator-gated like
+`/xp-add`):
+
+- `/grantcolor add <user> <gradient | #hex>` — gift a color. **Unlimited
+  grants per viewer**: every value is kept on the viewer's `colors.json`
+  entry as a `grants` array (`grad:sunset`, `#50C878`, …), so one fan can
+  hold sunset, aurora and a custom hex all at once. Re-gifting a value they
+  hold simply re-applies it as their active color.
+- `/grantcolor remove <user> [color]` — revoke one grant surgically, or all
+  of them when the color is omitted.
+- `/grantcolor list [user]` — who holds what.
+
+A holder's bare `!color` (or the `!colors` alias) shows the usual palette
+line plus a `🎁 Your granted colors:` line naming every gift with the exact
+spelling to type; `!color sunset` / `!color #50C878` / `!color 50c878` wears
+it, keeping source `'granted'` so the gift still outranks the Twitch-native
+default and stays on the plugin map's granted list. A plain palette pick no
+longer erases the grants — the viewer can switch back to any gift any time.
+The fullscreen map's `user-colors` panel shows the grantable catalog, the
+live granted list (one row per grant; custom hex renders as a solid colored
+chip) and a per-row ✕ that revokes exactly that grant; a palette pick the
+viewer made on their own survives any revoke. Older files migrate
+transparently on load — the first #60 revision's single-`grant` string and
+the pre-#60 `{ color: 'grad:sunset', source: 'granted' }` entries both gain
+their `grants` array automatically.
 
 ### Twitch-native default colors (issue #48)
 

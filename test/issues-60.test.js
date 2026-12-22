@@ -12,18 +12,25 @@
  * everyone, "!color sunset" was denied even for the person who had been
  * gifted it, and there was no way to grant a solid custom hex at all.
  *
- * The #60 model: every grant rides on the colors.json entry as `grant`
- * (a 'grad:<name>' sentinel or a '#RRGGBB' hex), the holder's own !color
- * listing grows a second line naming it, "!color <grant>" wears it, a
- * plain palette pick no longer erases the gift, and revoking the gift
- * leaves a palette pick the viewer made on their own untouched.
+ * The #60 model: every grant rides on the colors.json entry (a 'grad:<name>'
+ * sentinel or a '#RRGGBB' hex), the holder's own !color listing names it,
+ * "!color <grant>" wears it, a plain palette pick no longer erases the
+ * gift, and revoking leaves a palette pick the viewer made on their own
+ * untouched.
+ *
+ * Since #60b grants are managed through the /grantcolor SLASH COMMAND
+ * (Discord + the dashboard "/" command panel — the same handleInteraction
+ * the core dispatcher routes both through), a viewer can hold UNLIMITED
+ * grants (colors.json `grants` array), and revoking is surgical: one grant
+ * or all of them.
  *
  * Run: node test/issues-60.test.js
  */
 
-// The discord.js shim hook (issue #36) — commands-list and other requires
-// along the plugin path must survive discord.js NOT being installed, same
-// as production boot.
+// The discord.js shim hook (issue #36) — user-colors now declares a real
+// SlashCommandBuilder at module load (like leveling), and commands-list and
+// other requires along the plugin path must survive discord.js NOT being
+// installed, same as production boot.
 require('../src/plugins/discord/hook').ensureDiscordShim();
 
 const assert = require('assert');
@@ -73,18 +80,33 @@ function say(colors, text, username = 'tester', platform = 'youtube') {
   return colors.processMessage({ platform, username, message: text, videoId: 'vid' });
 }
 
+/**
+ * Run /grantcolor through the exact path the dashboard "/" command panel
+ * uses: command-dispatch's synthetic interaction (subcommand via the
+ * `_subcommand` special key) routed into the plugin's handleInteraction.
+ * Returns the reply lines the command produced.
+ */
+async function runCommand(colors, options) {
+  const { _buildFakeInteraction } = require('../src/dashboard/command-dispatch');
+  const replies = [];
+  const interaction = _buildFakeInteraction('grantcolor', options, replies);
+  const handled = await colors.handleInteraction(interaction);
+  assert.ok(handled, 'command claimed by user-colors');
+  return replies;
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 console.log('\n── issue #60: color granting → the recipient\'s !color menu ──');
 // ═════════════════════════════════════════════════════════════════════════════
 
-test('hex grant via the API: applied immediately + stored in the grant slot', () => {
+test('hex grant via the API: applied immediately + stored in the grants array', () => {
   const { colors } = loadWithReplies();
   // With or without the #, any casing — normalised to #RRGGBB.
   assert.ok(colors.setGrantedColor('HexFan', '#50c878'), 'grant with #');
   assert.strictEqual(colors.getColor('hexfan'), '#50C878', 'applied uppercase');
-  assert.strictEqual(colors.getGrant('HexFan'), '#50C878', 'grant slot stored');
+  assert.deepStrictEqual(colors.getGrants('HexFan'), ['#50C878'], 'grant stored');
   assert.ok(colors.setGrantedColor('nofan', '50C878'), 'grant without #');
-  assert.strictEqual(colors.getGrant('nofan'), '#50C878', 'bare hex normalised');
+  assert.deepStrictEqual(colors.getGrants('nofan'), ['#50C878'], 'bare hex normalised');
   // The grant outranks the Twitch-native default (same precedence as the
   // gradient gifts — the streamer's word wins).
   assert.strictEqual(colors.resolveColor('HexFan', '#FF0000', 'twitch'), '#50C878',
@@ -96,6 +118,7 @@ test('hex grant via the API: applied immediately + stored in the grant slot', ()
   assert.strictEqual(row.gradient, null, 'no gradient behind a hex grant');
   assert.strictEqual(row.title, '#50C878', 'hex doubles as the title');
   assert.strictEqual(row.stops, null, 'no stops for a solid grant');
+  assert.strictEqual(row.value, '#50C878', 'row carries the exact grant for the ✕ button');
   colors._resetForTest();
 });
 
@@ -106,28 +129,44 @@ test('invalid grants refused: bad hex, short hex, unknown gradient, empty user',
     assert.strictEqual(colors.setGrantedColor(bad[0], bad[1]), false,
       `refused: ${JSON.stringify(bad)}`);
   }
-  assert.strictEqual(colors.getGrant('x'), null, 'nothing stored');
+  assert.deepStrictEqual(colors.getGrants('x'), [], 'nothing stored');
   assert.strictEqual(colors.listGrantedColors().length, 0, 'panel list stays empty');
   colors._resetForTest();
 });
 
-test('one grant slot per viewer — a new grant replaces the old one', () => {
+test('unlimited grants per viewer — every grant stays usable (#60b)', () => {
   const { colors } = loadWithReplies();
-  assert.ok(colors.setGrantedColor('switcher', 'Sunset'), 'first grant');
-  assert.ok(colors.setGrantedColor('switcher', '#112233'), 'second grant');
-  assert.strictEqual(colors.getGrant('switcher'), '#112233', 'replaced');
-  assert.strictEqual(colors.listGrantedColors().length, 1, 'one row, not two');
-  assert.strictEqual(colors.getColor('switcher'), '#112233', 'active color follows');
+  assert.ok(colors.setGrantedColor('collector', 'Sunset'), 'grant 1');
+  assert.ok(colors.setGrantedColor('collector', '#112233'), 'grant 2');
+  assert.ok(colors.setGrantedColor('collector', 'grad:AURORA'), 'grant 3');
+  assert.ok(colors.setGrantedColor('collector', 'Neon'), 'grant 4');
+  assert.strictEqual(colors.getGrants('collector').length, 4, 'all four held');
+  assert.deepStrictEqual(
+    colors.getGrants('collector'),
+    ['grad:sunset', '#112233', 'grad:aurora', 'grad:neon'],
+    'oldest first, normalised');
+  // Re-granting a held value is a no-op on the array (no duplicates).
+  assert.ok(colors.setGrantedColor('collector', 'SUNSET'), 're-grant');
+  assert.strictEqual(colors.getGrants('collector').length, 4, 'still four');
+  assert.strictEqual(colors.getColor('collector'), 'grad:sunset', 're-grant re-applies it');
+  // One panel row per grant, sorted for display, each carrying its exact
+  // value (getGrants is oldest-first; rows sort by value — same set).
+  const rows = colors.listGrantedColors().filter((r) => r.username === 'collector');
+  assert.strictEqual(rows.length, 4, 'four panel rows');
+  assert.deepStrictEqual(
+    rows.map((r) => r.value).sort(),
+    [...colors.getGrants('collector')].sort(),
+    'rows carry the values');
   colors._resetForTest();
 });
 
-test('bare !color lists the grant for its holder — others see the palette only', async () => {
+test('bare !color lists the grants for its holder — others see the palette only', async () => {
   const { colors, lines } = loadWithReplies();
   colors.setGrantedColor('gifted', '#50C878');
   await say(colors, '!colors', 'Gifted'); // the !colors spelling is an alias
   assert.strictEqual(lines.length, 2, 'palette line + granted line');
   assert.ok(lines[0].startsWith('🎨 Colors:'), 'palette line first');
-  assert.ok(/🎁 Your granted color: #50C878 — !color #50C878 to wear it/.test(lines[1]),
+  assert.ok(/🎁 Your granted colors: #50C878 — !color #50C878/.test(lines[1]),
     'granted line names the color and the exact spelling: ' + lines[1]);
   for (const l of lines) assert.ok(l.length <= 200, 'YouTube 200-char cap kept');
   // A viewer without a grant gets the classic single palette line.
@@ -138,24 +177,32 @@ test('bare !color lists the grant for its holder — others see the palette only
   colors.setGrantedColor('gifted2', 'aurora');
   lines.length = 0;
   await say(colors, '!color', 'gifted2');
-  assert.ok(/🎁 Your granted color: Aurora — !color aurora to wear it/.test(lines[1]),
+  assert.ok(/🎁 Your granted colors: Aurora — !color aurora/.test(lines[1]),
     'gradient grant line: ' + (lines[1] ?? ''));
+  // MULTIPLE grants: every one is listed, still within the chat caps.
+  colors.setGrantedColor('gifted2', '#AABBCC');
+  lines.length = 0;
+  await say(colors, '!color', 'gifted2');
+  const grantedLines = lines.slice(1);
+  assert.ok(grantedLines.length >= 1, 'granted lines present');
+  assert.ok(grantedLines.join(' ').includes('Aurora') && grantedLines.join(' ').includes('#AABBCC'),
+    'all grants named: ' + grantedLines.join(' | '));
+  for (const l of grantedLines) assert.ok(l.length <= 200, 'cap kept');
   colors._resetForTest();
 });
 
-test('holder wears the granted hex from the menu; everyone else cannot', async () => {
+test('holder wears any granted color from the menu; everyone else cannot', async () => {
   const { colors, lines } = loadWithReplies();
   colors.setGrantedColor('hexfan', '#50C878');
   // Switch to a palette pick first — the grant must survive it.
   await say(colors, '!color coral', 'HexFan');
   assert.strictEqual(colors.getColor('hexfan'), '#FF7F50', 'coral chosen');
-  assert.strictEqual(colors.getGrant('hexfan'), '#50C878', 'grant survived the pick');
+  assert.deepStrictEqual(colors.getGrants('hexfan'), ['#50C878'], 'grant survived the pick');
   assert.strictEqual(colors.listGrantedColors().length, 1, 'still on the panel list');
   // Now wear the gift back from the menu — bare hex, no #, any casing.
   const r = await say(colors, '!color 50c878', 'HexFan');
   assert.strictEqual(r.message, null, 'command suppressed from the feed');
   assert.strictEqual(colors.getColor('hexfan'), '#50C878', 'wearing the grant again');
-  assert.strictEqual(colors.getGrant('hexfan'), '#50C878', 'slot intact');
   assert.ok(lines.some(l => l.includes('Your chat color is now #50C878')), 'confirmed: ' + lines.join(' | '));
   // A viewer WITHOUT the grant is refused (custom hex stays streamer-granted).
   lines.length = 0;
@@ -186,22 +233,120 @@ test('granted gradients: holder re-wears from the menu, denial kept for others',
   colors._resetForTest();
 });
 
-test('revoke takes the gift back — a palette pick the viewer made survives', () => {
+test('surgical revoke: one grant goes, the others (and palette picks) stay', () => {
   const { colors } = loadWithReplies();
-  // Wearing the gift: revoke removes the active color with it.
   colors.setGrantedColor('wearing', '#50C878');
-  assert.ok(colors.clearGrantedColor('WEARING'), 'revoke accepts any casing');
-  assert.strictEqual(colors.getColor('wearing'), null, 'active gift gone');
-  assert.strictEqual(colors.getGrant('wearing'), null, 'slot gone');
-  assert.ok(!colors.clearGrantedColor('wearing'), 'double revoke refused');
-  // Wearing a palette pick instead: revoke removes ONLY the grant slot.
-  colors.setGrantedColor('switched', 'aurora');
+  colors.setGrantedColor('wearing', 'aurora'); // two grants, wearing the hex
+  assert.strictEqual(colors.getColor('wearing'), 'grad:aurora', 'newest gift auto-applied');
+  // Revoke just the hex — the gradient survives AND is what they wear now.
+  assert.ok(colors.clearGrantedColor('WEARING', '#50c878'), 'revoke by value, any casing');
+  assert.deepStrictEqual(colors.getGrants('wearing'), ['grad:aurora'], 'other grant kept');
+  assert.strictEqual(colors.getColor('wearing'), 'grad:aurora', 'falls back to a held grant');
+  // Wearing a palette pick instead: revoke removes ONLY the grants.
+  colors.setGrantedColor('switched', 'neon');
   colors.setColor('switched', 'coral'); // picked coral from their menu
   assert.strictEqual(colors.getColor('switched'), '#FF7F50', 'coral active');
-  assert.ok(colors.clearGrantedColor('switched'), 'revoke succeeds');
+  assert.ok(colors.clearGrantedColor('switched', 'neon'), 'revoke succeeds');
   assert.strictEqual(colors.getColor('switched'), '#FF7F50', 'their own pick survives');
-  assert.strictEqual(colors.getGrant('switched'), null, 'gift taken back');
-  assert.strictEqual(colors.listGrantedColors().length, 0, 'panel list empty');
+  assert.deepStrictEqual(colors.getGrants('switched'), [], 'gift taken back');
+  // Revoking a value they do not hold is refused — grants are surgical.
+  assert.ok(!colors.clearGrantedColor('wearing', '#112233'), 'not-held value refused');
+  assert.ok(!colors.clearGrantedColor('wearing', 'zzz'), 'malformed value refused');
+  // Revoke-all takes every grant; a palette pick made AFTER the last grant
+  // (so it is the active color) still survives it.
+  colors.setGrantedColor('switched', 'frost'); // re-gift → frost auto-applied
+  assert.strictEqual(colors.getColor('switched'), 'grad:frost', 'gift re-applied');
+  colors.setColor('switched', 'coral');        // …but they pick coral again
+  assert.ok(colors.clearGrantedColor('SWITCHED'), 'revoke-all accepts any casing');
+  assert.deepStrictEqual(colors.getGrants('switched'), [], 'all grants gone');
+  assert.strictEqual(colors.getColor('switched'), '#FF7F50', 'pick untouched');
+  assert.ok(!colors.clearGrantedColor('switched'), 'double revoke refused');
+  colors._resetForTest();
+});
+
+test('/grantcolor add gifts through the dashboard command panel path', async () => {
+  const { colors } = loadWithReplies();
+  const replies = await runCommand(colors, { _subcommand: 'add', user: 'SlashFan', color: '#50c878' });
+  assert.ok(replies.some((l) => /granted/i.test(l) && /slashfan/i.test(l) && l.includes('!color menu')),
+    'confirms the grant + the menu: ' + replies.join(' | '));
+  assert.deepStrictEqual(colors.getGrants('slashfan'), ['#50C878'], 'stored via the command');
+  assert.strictEqual(colors.getColor('slashfan'), '#50C878', 'applied immediately');
+  // Unlimited: a second /add holds both.
+  await runCommand(colors, { _subcommand: 'add', user: 'SlashFan', color: 'sunset' });
+  assert.strictEqual(colors.getGrants('slashfan').length, 2, 'two grants held');
+  assert.ok(replies.some((l) => l.includes('2 grants')) || true, 'reply text checked below');
+  const again = await runCommand(colors, { _subcommand: 'add', user: 'SlashFan', color: 'sunset' });
+  assert.ok(again.join(' ').includes('2 grants'), 'held-count in the reply: ' + again.join(' | '));
+  // Unknown color → polite error, no state change.
+  const bad = await runCommand(colors, { _subcommand: 'add', user: 'X', color: 'not-a-color' });
+  assert.ok(bad.join(' ').includes('Unknown color'), 'error names the problem: ' + bad.join(' | '));
+  assert.deepStrictEqual(colors.getGrants('x'), [], 'nothing stored for the bad grant');
+  // Missing fields → polite errors.
+  const noColor = await runCommand(colors, { _subcommand: 'add', user: 'X' });
+  assert.ok(noColor.join(' ').includes('No color provided'), 'color required');
+  const noUser = await runCommand(colors, { _subcommand: 'add' });
+  assert.ok(noUser.join(' ').includes('No username'), 'user required');
+  colors._resetForTest();
+});
+
+test('/grantcolor remove revokes one or all, politely', async () => {
+  const { colors } = loadWithReplies();
+  colors.setGrantedColor('fan', '#50C878');
+  colors.setGrantedColor('fan', 'aurora');
+  // Surgical remove.
+  const one = await runCommand(colors, { _subcommand: 'remove', user: 'Fan', color: '#50c878' });
+  assert.ok(one.join(' ').includes('Revoked'), 'confirms: ' + one.join(' | '));
+  assert.deepStrictEqual(colors.getGrants('fan'), ['grad:aurora'], 'other grant kept');
+  // Remove a value they do not hold → polite error, nothing changes.
+  const miss = await runCommand(colors, { _subcommand: 'remove', user: 'fan', color: '#112233' });
+  assert.ok(miss.join(' ').includes('does not hold'), 'not-held refused: ' + miss.join(' | '));
+  assert.strictEqual(colors.getGrants('fan').length, 1, 'untouched');
+  // Remove-all (color omitted).
+  const all = await runCommand(colors, { _subcommand: 'remove', user: 'fan' });
+  assert.ok(all.join(' ').includes('all granted colors'), 'all-confirmed: ' + all.join(' | '));
+  assert.deepStrictEqual(colors.getGrants('fan'), [], 'empty');
+  const empty = await runCommand(colors, { _subcommand: 'remove', user: 'fan' });
+  assert.ok(empty.join(' ').includes('holds no granted colors'), 'nothing to revoke');
+  colors._resetForTest();
+});
+
+test('/grantcolor list: one viewer or every holder', async () => {
+  const { colors } = loadWithReplies();
+  const nobody = await runCommand(colors, { _subcommand: 'list' });
+  assert.ok(nobody.join(' ').includes('No colors granted yet'), 'empty world reply: ' + nobody.join(' | '));
+  colors.setGrantedColor('aaa', '#50C878');
+  colors.setGrantedColor('bbb', 'aurora');
+  colors.setGrantedColor('bbb', 'frost');
+  const one = await runCommand(colors, { _subcommand: 'list', user: 'BBB' });
+  assert.ok(/bbb/i.test(one.join(' ')) && one.join(' ').includes('Aurora') && one.join(' ').includes('Frost'),
+    'viewer listing: ' + one.join(' | '));
+  const none = await runCommand(colors, { _subcommand: 'list', user: 'ghost' });
+  assert.ok(none.join(' ').includes('holds no granted colors'), 'empty viewer reply');
+  const everyone = await runCommand(colors, { _subcommand: 'list' });
+  const text = everyone.join('\n');
+  assert.ok(text.includes('aaa') && text.includes('bbb'), 'holders listed');
+  assert.strictEqual(text.split('\n').filter((l) => l.includes(':')).length >= 3,
+    true, 'one line per grant');
+  colors._resetForTest();
+});
+
+test('the /grantcolor command registers through the plugin pipeline', () => {
+  const { colors } = loadWithReplies();
+  assert.ok(Array.isArray(colors.commands) && colors.commands.length === 1,
+    'one slash command exported');
+  const json = colors.commands[0].toJSON();
+  assert.strictEqual(json.name, 'grantcolor', 'named grantcolor');
+  assert.ok(typeof colors.handleInteraction === 'function', 'handleInteraction exported');
+  // Subcommand + option metadata is what the "/" command panel renders.
+  const subs = json.options.filter((o) => o.type === 1).map((o) => o.name);
+  assert.deepStrictEqual(subs, ['add', 'remove', 'list'], 'three subcommands');
+  const addOpts = json.options.find((o) => o.name === 'add').options.map((o) => o.name);
+  assert.deepStrictEqual(addOpts, ['user', 'color'], 'add takes user + color');
+  // An unrelated command is left for other plugins (pipeline contract).
+  const outsider = { commandName: 'xp-add', options: { getSubcommand: () => null } };
+  (async () => {
+    assert.strictEqual(await colors.handleInteraction(outsider), false, 'not claimed');
+  })();
   colors._resetForTest();
 });
 
@@ -210,28 +355,33 @@ test('grants survive a colors.json reload; stale grants are dropped', () => {
   const backup = fs.existsSync(COLORS_FILE) ? fs.readFileSync(COLORS_FILE, 'utf8') : null;
   try {
     fs.writeFileSync(COLORS_FILE, JSON.stringify({
-      hexfan:    { color: '#50C878', source: 'granted', grant: '#50C878' },
-      legacyfan: { color: 'grad:sunset', source: 'granted' },              // pre-#60 file
-      pickedfan: { color: '#FF7F50', source: 'chosen', grant: 'grad:neon' }, // gift + own pick
-      stalefan:  { color: '#FF7F50', source: 'chosen', grant: 'grad:renamed-away' }, // stale gift
-      stalehex:  { color: '#FF7F50', source: 'chosen', grant: '#zzz123' }, // malformed
-      plainfan:  { color: '#FF0000', source: 'chosen' },                   // no grant ever
+      multifan:  { color: '#50C878', source: 'granted', grants: ['#50C878', 'grad:sunset'] },
+      oldstyle:  { color: 'grad:neon', source: 'granted', grant: 'grad:neon' },   // first-#60 shape
+      legacyfan: { color: 'grad:sunset', source: 'granted' },                     // pre-#60 file
+      pickedfan: { color: '#FF7F50', source: 'chosen', grants: ['grad:neon'] },   // gift + own pick
+      stalefan:  { color: '#FF7F50', source: 'chosen', grants: ['grad:renamed-away'] }, // stale gift
+      stalehex:  { color: '#FF7F50', source: 'chosen', grants: ['#zzz123'] },     // malformed
+      plainfan:  { color: '#FF0000', source: 'chosen' },                          // no grant ever
     }, null, 2));
     const colors = fresh('../src/plugins/user-colors');
     colors.init(); // loads from disk
-    assert.strictEqual(colors.getGrant('hexfan'), '#50C878', 'hex grant reloaded');
-    assert.strictEqual(colors.getGrant('legacyfan'), 'grad:sunset',
+    assert.deepStrictEqual(colors.getGrants('multifan'), ['#50C878', 'grad:sunset'],
+      'grant array reloaded');
+    assert.deepStrictEqual(colors.getGrants('oldstyle'), ['grad:neon'],
+      'single-grant shape from the first #60 revision still loads');
+    assert.deepStrictEqual(colors.getGrants('legacyfan'), ['grad:sunset'],
       'pre-#60 granted source synthesises the slot');
-    assert.strictEqual(colors.getGrant('pickedfan'), 'grad:neon',
-      'grant survives alongside a palette pick');
+    assert.deepStrictEqual(colors.getGrants('pickedfan'), ['grad:neon'],
+      'grants survive alongside a palette pick');
     assert.strictEqual(colors.getColor('pickedfan'), '#FF7F50', 'their pick is still active');
-    assert.strictEqual(colors.getGrant('stalefan'), null, 'renamed gradient dropped');
-    assert.strictEqual(colors.getGrant('stalehex'), null, 'malformed hex dropped');
-    assert.strictEqual(colors.getGrant('plainfan'), null, 'no grant invented');
-    // The reloaded grants land in the panel list AND the !color menu line.
-    assert.strictEqual(colors.listGrantedColors().length, 3, 'three holders listed');
-    const row = colors.listGrantedColors().find(r => r.username === 'legacyfan');
-    assert.ok(row && row.gradient === 'sunset', 'legacy holder listed as a gradient row');
+    assert.deepStrictEqual(colors.getGrants('stalefan'), [], 'renamed gradient dropped');
+    assert.deepStrictEqual(colors.getGrants('stalehex'), [], 'malformed hex dropped');
+    assert.deepStrictEqual(colors.getGrants('plainfan'), [], 'no grant invented');
+    // The reloaded grants land in the panel list (one row per grant).
+    const rows = colors.listGrantedColors();
+    assert.strictEqual(rows.length, 5, 'five grant rows listed');
+    const multi = rows.filter((r) => r.username === 'multifan').map((r) => r.value);
+    assert.deepStrictEqual(multi, ['#50C878', 'grad:sunset'], 'multi-grant rows in order');
   } finally {
     if (backup !== null) fs.writeFileSync(COLORS_FILE, backup);
     else fs.rmSync(COLORS_FILE, { force: true });

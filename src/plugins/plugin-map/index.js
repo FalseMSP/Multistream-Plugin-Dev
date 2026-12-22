@@ -289,9 +289,9 @@ function init() {
     return result;
   }, 'plugin-map');
 
-  // Gradient color grants (user-colors): the plugin map's user-colors panel
-  // is the ONLY assignment path — gradient colors are streamer-gifted, never
-  // settable from chat. Body: { username, gradient } / { username }.
+  // Granted color management (issue #60/#60b): the streamer grants with
+  // /grantcolor (Discord + the "/" command panel) — the actions below stay
+  // as the programmatic path and power the map panel's per-grant ✕ buttons.
   registerAction('grant-gradient', async (body) => {
     const { username, gradient } = body ?? {};
     if (!username || !gradient) return { ok: false, error: 'Missing username/gradient' };
@@ -303,10 +303,9 @@ function init() {
     return { ok: true, username: String(username).toLowerCase(), gradient };
   }, 'plugin-map');
 
-  // Solid hex color grants (issue #60): the panel's "#hex" field posts here.
-  // setGrantedColor accepts gradient names as well, so one action covers
-  // both gift flavours; the grant lands in the viewer's own !color listing.
-  // Body: { username, color } / { username }.
+  // Solid hex color grants: setGrantedColor accepts gradient names as well,
+  // so one action covers both gift flavours; the grant lands in the
+  // viewer's own !color listing. Body: { username, color } / { username }.
   registerAction('grant-color', async (body) => {
     const { username, color } = body ?? {};
     if (!username || !color) return { ok: false, error: 'Missing username/color' };
@@ -318,15 +317,18 @@ function init() {
     return { ok: true, username: String(username).toLowerCase(), color };
   }, 'plugin-map');
 
+  // Revoke: { username, color } surgically removes ONE grant (the panel's
+  // per-row ✕ sends the row's stored value); { username } alone revokes all
+  // of that viewer's grants. Viewers can hold unlimited grants (#60b).
   registerAction('revoke-gradient', async (body) => {
-    const { username } = body ?? {};
+    const { username, color } = body ?? {};
     if (!username) return { ok: false, error: 'Missing username' };
     const userColors = _tryRequireUserColors();
     if (!userColors) return { ok: false, error: 'user-colors plugin unavailable' };
-    const ok = userColors.clearGrantedColor(username);
-    if (!ok) return { ok: false, error: `${username} has no granted gradient` };
+    const ok = userColors.clearGrantedColor(username, color ?? undefined);
+    if (!ok) return { ok: false, error: `${username} holds no matching granted color` };
     _push();
-    return { ok: true, username: String(username).toLowerCase() };
+    return { ok: true, username: String(username).toLowerCase(), color: color ?? null };
   }, 'plugin-map');
 
   _push();

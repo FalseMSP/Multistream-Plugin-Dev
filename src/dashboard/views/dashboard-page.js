@@ -2962,32 +2962,30 @@ ${collisionBrowserJs()}
       html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Config knobs</div><div class="pmfs-details-empty">No editable knobs.</div></div>';
     }
 
-    // ── Gradient colors panel (user-colors only) ──
-    // The broadcaster-facing management interface for granted gradient name
-    // colors: gift any listed gradient to a viewer, see who holds what, and
-    // revoke. Lives here — the dashboard is password-gated, so gradient
-    // colors stay streamer-controlled (never settable via chat).
+    // ── Granted colors panel (user-colors only) ──
+    // The broadcaster-facing view of granted name colors: who holds what,
+    // with a per-grant ✕ revoke. Since #60b GRANTING happens through the
+    // /grantcolor slash command (Discord + the "/" command panel) — no form
+    // here anymore; the panel lists the grantable catalog as a reference.
     if (id === 'user-colors' && pmGraph.gradients) {
-      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Gradient colors</div>';
-      html += '<div class="pmfs-d-grad-note">Streamer-gifted colors — animated gradients or a custom #hex. Each grant lands in that viewer&#39;s !color menu (issue #60).</div>';
-      // Grant row: username + gradient dropdown + custom hex field + gift
-      // button. A non-empty hex field grants the SOLID color (#60); an empty
-      // one gifts the selected gradient.
-      html += '<div class="pmfs-d-grad-grant">' +
-        '<input type="text" id="pmfs-grad-user" placeholder="username" autocomplete="off">' +
-        '<select id="pmfs-grad-pick">';
+      html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Granted colors</div>';
+      html += '<div class="pmfs-d-grad-note">Grant with <b>/grantcolor add &lt;user&gt; &lt;gradient | #hex&gt;</b> — from Discord or the &quot;/&quot; command panel. Remove with <b>/grantcolor remove</b>, or the ✕ next to a row. Unlimited grants per viewer; every grant lands in that viewer&#39;s !color menu (issue #60).</div>';
+      // Grantable catalog — what the add subcommand accepts. Gradient names
+      // render in their own animation; hex colors are typed as #RRGGBB.
+      html += '<div class="pmfs-d-grad-list" style="margin-bottom:8px">';
       for (const g of pmGraph.gradients) {
-        html += '<option value="' + esc(g.name) + '">' + esc(g.title) + '</option>';
+        const css = esc(__pmGradCss('grad:' + g.name));
+        html += '<div class="pmfs-d-grad-row"><span class="pmfs-d-grad-name" style="' + css + '">' +
+          esc(g.name) + '</span><span class="pmfs-d-grad-title">' + esc(g.title) + '</span></div>';
       }
-      html += '</select>' +
-        '<input type="text" id="pmfs-grad-hex" placeholder="#hex" autocomplete="off" style="max-width:78px">' +
-        '<button id="pmfs-grad-gift">Gift</button>' +
-        '</div>';
+      html += '</div>';
       // Live grant list (refreshed on every SSE graph update). Gradient rows
       // render through the clip+slide treatment; custom hex rows get a solid
-      // colored chip with the hex as the title.
+      // colored chip with the hex as the title. ✕ carries the row's stored
+      // grant value so revoke stays surgical when a viewer holds several.
       const granted = pmGraph.grantedColors ?? [];
       if (granted.length) {
+        html += '<div class="pmfs-d-sec-h" style="font-size:10px;margin:6px 0 2px">Granted — ' + granted.length + '</div>';
         html += '<div class="pmfs-d-grad-list">';
         for (const gc of granted) {
           const nameCss = gc.hex
@@ -2996,11 +2994,12 @@ ${collisionBrowserJs()}
           const title = esc(gc.hex ? gc.hex + ' (custom)' : gc.title);
           html += '<div class="pmfs-d-grad-row"><span class="pmfs-d-grad-name" style="' + nameCss + '">' +
             esc(gc.username) + '</span><span class="pmfs-d-grad-title">' + title +
-            '</span><button class="pmfs-d-grad-revoke" data-user="' + esc(gc.username) + '">✕</button></div>';
+            '</span><button class="pmfs-d-grad-revoke" data-user="' + esc(gc.username) +
+            '" data-color="' + esc(gc.value ?? gc.hex ?? ('grad:' + gc.gradient)) + '">✕</button></div>';
         }
         html += '</div>';
       } else {
-        html += '<div class="pmfs-details-empty">No granted colors yet.</div>';
+        html += '<div class="pmfs-details-empty">No granted colors yet — /grantcolor add to gift one.</div>';
       }
       html += '<div class="pmfs-d-grad-msg" id="pmfs-grad-msg"></div>';
       html += '</div>';
@@ -3009,43 +3008,20 @@ ${collisionBrowserJs()}
     pmfsDetails.innerHTML = html;
     pmApplyDim(); // highlight only — the graph stays put
 
-    // Gradient panel wiring (user-colors node): gift + revoke dispatch the
-    // plugin-map actions; the SSE graph refresh re-renders the panel with
-    // the new granted list.
+    // Granted colors panel wiring (user-colors node): the ✕ buttons revoke
+    // that exact grant through the plugin-map action; the SSE graph refresh
+    // re-renders the panel with the new granted list.
     if (id === 'user-colors' && pmGraph.gradients) {
       const msg = document.getElementById('pmfs-grad-msg');
-      const gift = document.getElementById('pmfs-grad-gift');
-      gift.addEventListener('click', async () => {
-        const username = document.getElementById('pmfs-grad-user').value.trim();
-        const hex      = document.getElementById('pmfs-grad-hex').value.trim();
-        const gradient = document.getElementById('pmfs-grad-pick').value;
-        const usingHex = hex.length > 0; // hex field wins over the dropdown
-        msg.className = 'pmfs-d-grad-msg'; msg.textContent = 'granting…';
-        try {
-          const resp = await fetch('/dashboard/action', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(usingHex
-              ? { action: 'grant-color', username, color: hex }
-              : { action: 'grant-gradient', username, gradient }),
-          });
-          const result = await resp.json();
-          if (!result.ok) throw new Error(result.error || 'grant failed');
-          msg.className = 'pmfs-d-grad-msg pmfs-d-grad-ok';
-          msg.textContent = usingHex
-            ? 'granted ✓ — it shows up in their !color menu now'
-            : 'granted ✓ — their name renders with ' + gradient + ' now';
-        } catch (e) {
-          msg.className = 'pmfs-d-grad-msg pmfs-d-grad-err'; msg.textContent = e.message;
-        }
-      });
       pmfsDetails.querySelectorAll('.pmfs-d-grad-revoke').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const username = btn.getAttribute('data-user');
+          const color    = btn.getAttribute('data-color');
           msg.className = 'pmfs-d-grad-msg'; msg.textContent = 'revoking…';
           try {
             const resp = await fetch('/dashboard/action', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'revoke-gradient', username }),
+              body: JSON.stringify({ action: 'revoke-gradient', username, color }),
             });
             const result = await resp.json();
             if (!result.ok) throw new Error(result.error || 'revoke failed');

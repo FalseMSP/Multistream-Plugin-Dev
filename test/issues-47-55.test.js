@@ -917,9 +917,10 @@ test('renderers project granted gradients, never leak the sentinel', () => {
   assert.ok(page.includes('window.__pmGradCss'), 'helper baked into the page');
   assert.ok(page.includes('.chat-username.grad-name'), 'chat column CSS class');
   assert.ok(page.includes('grad-color-slide'), 'dashboard keyframes present');
-  // The plugin map panel ships the grant/revoke wiring.
-  assert.ok(page.includes('pmfs-grad-gift'), 'gift button present');
-  assert.ok(page.includes("'grant-gradient'"), 'grant action wired');
+  // The plugin map panel ships the /grantcolor hint (#60b moved granting to
+  // the slash command) + the per-grant revoke wiring.
+  assert.ok(page.includes('/grantcolor add'), 'grant command hint present');
+  assert.ok(page.includes('data-color'), 'per-grant revoke carries the value');
   assert.ok(page.includes("'revoke-gradient'"), 'revoke action wired');
 });
 

@@ -14,12 +14,20 @@
  *
  * ── Chat commands ────────────────────────────────────────────────────────────
  *   !color / !colors  — list the available colors (+ your current one, and
- *                       any color the streamer granted you — issue #60)
+ *                       every color the streamer granted you — issue #60)
  *   !color <name>     — set your color, e.g. "!color hot pink" / "!color coral"
  *   !color <grant>    — wear a color the streamer GRANTED you: a gradient
  *                       ("!color sunset") or your custom hex ("!color #50C878").
  *                       Grants appear in the recipient's own !color listing
  *                       (issue #60); the public palette is the same for all.
+ *
+ * ── Slash commands (Discord + the dashboard "/" command panel) ───────────────
+ *   /grantcolor add    user=<name> color=<gradient | #hex>  — gift a color;
+ *                       unlimited grants per viewer (issue #60b)
+ *   /grantcolor remove user=<name> [color=…]                — revoke one or all
+ *   /grantcolor list   [user=<name>]                        — who holds what
+ *   Moderator-gated like /xp-add (issue #47); both surfaces dispatch through
+ *   the plugin pipeline's handleInteraction below.
  *
  * ── Color resolution (per message, in pipeline order) ────────────────────────
  *   1. viewer's persisted CHOSEN color      (set via !color)
@@ -42,21 +50,28 @@
  *   colors.setColor(username, name)  → boolean            (false = unknown name)
  *   colors.resolveColor(username, nativeColor) → hex      (assigns a default if needed)
  *   colors.getPalette()              → [{ name, title, hex }]
- *   colors.getGrant(username)        → 'grad:sunset' | '#50C878' | null  (issue #60)
+ *   colors.getGrants(username)       → ['grad:sunset', '#50C878', …]  (issue #60)
  *
  * ── Persistence ──────────────────────────────────────────────────────────────
  *   src/plugins/user-colors/colors.json
  *     { "<lowercase username>": { "color": "#FF4500", "source": "chosen" | "random",
- *                                 "grant": "grad:sunset" | "#50C878" } }
- *   "grant" (issue #60) is the color the streamer granted this viewer — it
- *   rides on the entry so it can show up in their own !color listing.
- *   Debounced save (same pattern as yt-points); gitignored as runtime state.
+ *                                 "grants": ["grad:sunset", "#50C878", …] } }
+ *   "grants" (issue #60, an array since #60b) are the colors the streamer
+ *   granted this viewer — they ride on the entry so they can show up in the
+ *   viewer's own !color listing. The single-`grant` string shape from the
+ *   first #60 revision is still read on load. Files from before #60 have no
+ *   grant field at all; a 'granted'-source entry synthesises its slot from
+ *   the active color. Debounced save (same pattern as yt-points); gitignored
+ *   as runtime state.
  */
 
 const fs   = require('fs');
 const path = require('path');
 const log  = require('../../logger');
 const commandsList = require('../commands-list');
+// Slash command definitions (issue #60b) — safe without discord.js installed:
+// the discord shim hook provides stand-in builders (same as leveling).
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -169,9 +184,10 @@ const YT_MSG_MAX = 200; // hard YouTube liveChatMessages.insert cap
 // A grant is a streamer-gifted color that ALSO lands in the recipient's own
 // !color listing, so the viewer can wear it — and re-wear it after switching
 // to a palette color — without the streamer re-gifting: the ten gradients by
-// name, plus (new in #60) any custom solid hex. One grant slot per viewer; a
-// new grant replaces the old one. The grant rides on the colors.json entry
-// as `grant`; the public 15-color palette stays selectable by everyone.
+// name, plus any custom solid hex. The grants ride on the colors.json entry
+// as `grants` — an ARRAY since #60b, so a viewer can hold as many granted
+// colors as the streamer hands out. The public 15-color palette stays
+// selectable by everyone.
 
 /** "50c878" / "#50C878" → "#50C878", or null when it is not a 6-digit hex. */
 function _normalizeHex(raw) {
@@ -192,9 +208,21 @@ function _normalizeGrantValue(raw) {
   return g ? GRAD_PREFIX + g.name : null;
 }
 
-/** The (validated) grant on a stored entry, or null. */
-function _grantOf(entry) {
-  return _normalizeGrantValue(entry?.grant);
+/**
+ * The validated grants array on a stored entry. Accepts the #60b `grants`
+ * array AND the first-#60-revision single-`grant` string, normalises every
+ * value and collapses duplicates. Always returns a fresh array.
+ */
+function _grantsOf(entry) {
+  const raw = Array.isArray(entry?.grants) ? entry.grants
+    : entry?.grant ? [entry.grant]
+    : [];
+  const out = [];
+  for (const v of raw) {
+    const g = _normalizeGrantValue(v);
+    if (g && !out.includes(g)) out.push(g);
+  }
+  return out;
 }
 
 // ─── State ────────────────────────────────────────────────────────────────────
@@ -253,15 +281,21 @@ function _loadColors() {
               : entry.source === 'native' ? 'native'
               : entry.source === 'granted' ? 'granted' : 'random',
           };
-          // Issue #60: the grant slot rides along. Same policy as the color
-          // above — a stale value (renamed gradient, malformed hex) is
-          // dropped here instead of leaking into the viewer's !color menu.
-          // Pre-#60 files have no `grant` field but DO have 'granted' source
-          // entries (the active color WAS the gift) — synthesize the slot so
-          // existing gradient holders keep their !color menu entry.
-          const grant = _grantOf(entry)
-            ?? (entry.source === 'granted' ? _normalizeGrantValue(color) : null);
-          if (grant) loaded.grant = grant;
+          // Issue #60: granted colors ride along as `grants` — an ARRAY
+          // since #60b (the first #60 revision stored a single `grant`
+          // string, which the reader above still accepts). Same policy as
+          // the color above: a stale value (renamed gradient, malformed
+          // hex) is dropped here instead of leaking into the viewer's
+          // !color menu. Pre-#60 files have neither field but DO have
+          // 'granted'-source entries (the active color WAS the gift) —
+          // synthesize the slot so existing gradient holders keep their
+          // !color menu entry.
+          const grants = _grantsOf(entry);
+          if (entry.source === 'granted') {
+            const fromColor = _normalizeGrantValue(color);
+            if (fromColor && !grants.includes(fromColor)) grants.push(fromColor);
+          }
+          if (grants.length) loaded.grants = grants;
           _colors.set(username.toLowerCase(), loaded);
         }
       }
@@ -394,31 +428,42 @@ function _paletteListText(currentColor) {
 }
 
 /**
- * The second !color listing line for grant holders (issue #60): names the
- * granted color and the exact !color spelling to wear it. Null when the
- * viewer holds no grant — everyone else sees just the palette line.
+ * The granted-color listing lines for a grant holder (issue #60): one entry
+ * per granted color with the exact !color spelling to wear it. With the
+ * single-line form over YouTube's 200-char cap, one line per grant instead.
+ * Empty array when the viewer holds no grant — everyone else sees just the
+ * palette line.
  */
 function _grantLineText(username) {
-  const grant = _grantOf(_colors.get(username));
-  if (!grant) return null;
-  const named = _gradientsByKey.get(grant.slice(GRAD_PREFIX.length));
-  const label = named ? named.title : grant;                      // gradients by title, hex as-is
-  const arg   = named ? grant.slice(GRAD_PREFIX.length) : grant;  // "!color sunset" / "!color #50C878"
-  return `🎁 Your granted color: ${label} — !color ${arg} to wear it`;
+  const grants = _grantsOf(_colors.get(username));
+  if (!grants.length) return [];
+  const items = grants.map((grant) => {
+    const named = _gradientsByKey.get(grant.slice(GRAD_PREFIX.length));
+    const label = named ? named.title : grant;                      // gradients by title, hex as-is
+    const arg   = named ? grant.slice(GRAD_PREFIX.length) : grant;  // "!color sunset" / "!color #50C878"
+    return `${label} — !color ${arg}`;
+  });
+  const single = `🎁 Your granted colors: ${items.join(' · ')}`;
+  if (single.length <= YT_MSG_MAX) return [single];
+  return items.map((item) => `🎁 Granted: ${item}`);
 }
 
 /** Does this viewer hold this exact grant value? */
 function _hasGrant(username, value) {
-  return _grantOf(_colors.get(username)) === value;
+  return _grantsOf(_colors.get(username)).includes(value);
 }
 
 /**
  * Wear a granted color from the viewer's own !color listing (issue #60).
  * source 'granted' keeps the streamer-gift precedence over native colors
- * and keeps the viewer on the plugin map's granted list.
+ * and keeps the viewer on the plugin map's granted list; the full grants
+ * array survives so their other gifts stay in the menu.
  */
 function _applyGrant(username, value) {
-  _colors.set(username, { color: value, source: 'granted', grant: value });
+  const prev   = _colors.get(username);
+  const grants = _grantsOf(prev);
+  if (!grants.includes(value)) grants.push(value);
+  _colors.set(username, { ...prev, color: value, source: 'granted', grants });
   _scheduleSave();
   log.info(`[user-colors] ${username} is wearing their granted color ${value}`);
 }
@@ -430,11 +475,11 @@ function _applyGrant(username, value) {
  * @param {string} username  requester (lowercase)
  */
 function _handleColorCommand(send, arg, username) {
-  // Bare "!color" → list the palette, plus the viewer's granted color (#60).
+  // Bare "!color" → list the palette, plus every color the viewer holds a
+  // grant for (#60/#60b).
   if (!arg) {
     _sendLine(send, _paletteListText(_colors.get(username)?.color));
-    const granted = _grantLineText(username);
-    if (granted) _sendLine(send, granted);
+    for (const line of _grantLineText(username)) _sendLine(send, line);
     return;
   }
 
@@ -444,7 +489,7 @@ function _handleColorCommand(send, arg, username) {
     // Gradient colors ('grad:<name>') are broadcaster-granted: a viewer who
     // HOLDS the grant wears it straight from their own !color listing
     // (issue #60); everyone else learns it exists but cannot pick it —
-    // only the streamer can gift it via the plugin map.
+    // only the streamer can gift it (via /grantcolor).
     if (_gradientsByKey.has(key)) {
       if (_hasGrant(username, GRAD_PREFIX + key)) {
         _applyGrant(username, GRAD_PREFIX + key);
@@ -567,41 +612,63 @@ function setColor(username, colorName) {
 }
 
 /**
- * Grant a viewer a color (broadcaster-gift path — the plugin map's
- * user-colors panel calls this; no chat command reaches it). Accepts a
- * gradient name or sentinel ("sunset" / "grad:sunset") AND, since #60, a
- * custom solid hex ("#50C878" / "50c878"). The gift lands immediately
- * (source 'granted', outranking native colors) and is stored on the entry
- * as `grant`, so from then on it shows up in the viewer's own !color
- * listing and can be re-worn there. One grant slot per viewer — a new
- * grant replaces the previous one.
+ * Grant a viewer a color (broadcaster-gift path — /grantcolor add, the
+ * dashboard action API and other plugins all land here; no chat command
+ * reaches it). Accepts a gradient name or sentinel ("sunset" /
+ * "grad:sunset") AND a custom solid hex ("#50C878" / "50c878"). The gift
+ * lands immediately (source 'granted', outranking native colors) and is
+ * stored on the entry's `grants` array, so from then on it shows up in the
+ * viewer's own !color listing and can be re-worn there. Since #60b a viewer
+ * can hold ANY NUMBER of grants — a value they already hold is a no-op
+ * (re-granting just re-applies it as their active color).
  * @returns {boolean} false if the value is neither a gradient nor a hex
  */
 function setGrantedColor(username, value) {
   const key   = String(username ?? '').toLowerCase().trim();
   const grant = _normalizeGrantValue(value);
   if (!key || !grant) return false;
-  _colors.set(key, { color: grant, source: 'granted', grant });
+  const prev   = _colors.get(key);
+  const grants = _grantsOf(prev);
+  if (!grants.includes(grant)) grants.push(grant);
+  _colors.set(key, { ...prev, color: grant, source: 'granted', grants });
   _scheduleSave();
-  log.info(`[user-colors] Granted color ${grant} to ${key}`);
+  log.info(`[user-colors] Granted color ${grant} to ${key} (${grants.length} grant(s) held)`);
   return true;
 }
 
 /**
- * Clear a viewer's granted color (the map panel's remove button). Takes the
- * gift slot back; the ACTIVE color goes with it only when the granted color
- * is what they are currently wearing — a palette pick they made from their
- * own menu stays (issue #60).
- * @returns {boolean} false if the viewer held no grant
+ * Revoke granted colors (the map panel's ✕ / /grantcolor remove). With a
+ * `value` only that grant is taken back — the viewer's other grants stay;
+ * without one ALL of their grants go. The ACTIVE color falls with it only
+ * when the revoked grant is what they are currently wearing (falling back
+ * to their newest remaining grant, or a fresh default) — a palette pick
+ * they made from their own menu always stays (issue #60).
+ * @returns {boolean} false if the viewer holds no matching grant
  */
-function clearGrantedColor(username) {
-  const key = String(username ?? '').toLowerCase().trim();
-  const cur = _colors.get(key);
-  if (!key || !_grantOf(cur)) return false;
-  if (cur.source === 'granted') {
-    _colors.delete(key); // next resolveColor() assigns a fresh default
+function clearGrantedColor(username, value) {
+  const key    = String(username ?? '').toLowerCase().trim();
+  const cur    = _colors.get(key);
+  const grants = _grantsOf(cur);
+  if (!key || !grants.length) return false;
+
+  const one    = (value === undefined || value === null || value === '')
+    ? null : _normalizeGrantValue(value);
+  if (value != null && value !== '' && !one) return false; // malformed arg
+  const revoked    = one ? [one] : grants;
+  const remaining  = grants.filter((g) => !revoked.includes(g));
+  if (one && !grants.includes(one)) return false; // not held — nothing to revoke
+
+  if (cur.source === 'granted' && revoked.includes(cur.color)) {
+    if (remaining.length) {
+      // Still wearing other gifts? Fall back to their newest remaining one.
+      _colors.set(key, { ...cur, color: remaining[remaining.length - 1], source: 'granted', grants: remaining });
+    } else {
+      _colors.delete(key); // next resolveColor() assigns a fresh default
+    }
+  } else if (remaining.length) {
+    _colors.set(key, { ...cur, grants: remaining });
   } else {
-    const { grant, ...kept } = cur;
+    const { grants: _gone, ...kept } = cur;
     _colors.set(key, kept);
   }
   _scheduleSave();
@@ -609,12 +676,13 @@ function clearGrantedColor(username) {
 }
 
 /**
- * A viewer's granted color — 'grad:<name>' for gradients, '#RRGGBB' for
- * custom hex — or null when the streamer has not granted them one (#60).
- * @returns {string|null}
+ * A viewer's granted colors — 'grad:<name>' for gradients, '#RRGGBB' for
+ * custom hex — oldest first, or an empty array when the streamer has not
+ * granted them any (#60/#60b).
+ * @returns {string[]}
  */
-function getGrant(username) {
-  return _grantOf(_colors.get(String(username ?? '').toLowerCase().trim()));
+function getGrants(username) {
+  return _grantsOf(_colors.get(String(username ?? '').toLowerCase().trim()));
 }
 
 /** All grantable gradients: [{ name, title, stops }] in table order. */
@@ -623,25 +691,27 @@ function getGradients() {
 }
 
 /**
- * Every viewer currently holding a granted color (the map panel's list):
- * [{ username, gradient, title, stops, hex }] sorted by username — gradient
- * rows carry the catalog title + stops (and hex: null), custom hex rows
- * carry the hex as both `hex` and `title` (stops: null, issue #60).
+ * Every currently-held granted color, ONE ROW PER GRANT (the map panel's
+ * list — a viewer holding several gifts shows several rows):
+ * [{ username, gradient, title, stops, hex, value }] sorted by username —
+ * gradient rows carry the catalog title + stops (hex: null), custom hex rows
+ * carry the hex as both `hex` and `title` (stops: null); `value` is the
+ * exact stored grant for the panel's per-row revoke button (issue #60b).
  */
 function listGrantedColors() {
   const out = [];
   for (const [username, entry] of _colors) {
-    const grant = _grantOf(entry);
-    if (!grant) continue;
-    if (isGradientColor(grant)) {
-      const g = getGradient(grant);
-      if (!g) continue; // renamed gradient — resolveColor drops it on next save
-      out.push({ username, gradient: g.name, title: g.title, stops: [...g.stops], hex: null });
-    } else {
-      out.push({ username, gradient: null, title: grant, stops: null, hex: grant });
+    for (const grant of _grantsOf(entry)) {
+      if (isGradientColor(grant)) {
+        const g = getGradient(grant);
+        if (!g) continue; // renamed gradient — resolveColor drops it on next save
+        out.push({ username, gradient: g.name, title: g.title, stops: [...g.stops], hex: null, value: grant });
+      } else {
+        out.push({ username, gradient: null, title: grant, stops: null, hex: grant, value: grant });
+      }
     }
   }
-  return out.sort((a, b) => a.username.localeCompare(b.username));
+  return out.sort((a, b) => a.username.localeCompare(b.username) || a.value.localeCompare(b.value));
 }
 
 /** The full palette: [{ name, title, hex }] in Twitch settings order. */
@@ -651,6 +721,102 @@ function getPalette() {
 
 function init() {
   _loadColors();
+}
+
+// ─── /grantcolor (Discord + the dashboard "/" command panel) ──────────────────
+//
+// The broadcaster-facing granting interface since #60b: grants are managed
+// with a slash command instead of a dashboard form. Declaring it through the
+// plugin pipeline's `commands` array makes it a real Discord slash command
+// AND a "/"-panel entry (both dispatch through handleInteraction below via
+// the core command dispatcher — issue #47). Moderator-gated exactly like
+// /xp-add; the dashboard command panel itself stays password-gated.
+
+const commandGrantColor = new SlashCommandBuilder()
+  .setName('grantcolor')
+  .setDescription('Grant viewers chat name colors that appear in their !color menu (admin)')
+  .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+  .addSubcommand((s) => s.setName('add')
+    .setDescription('Grant a color to a viewer — unlimited grants per viewer')
+    .addStringOption((o) => o.setName('user').setDescription('Viewer username').setRequired(true))
+    .addStringOption((o) => o.setName('color').setDescription('Gradient name or #hex — e.g. sunset, aurora, #50C878').setRequired(true)))
+  .addSubcommand((s) => s.setName('remove')
+    .setDescription('Revoke granted colors from a viewer')
+    .addStringOption((o) => o.setName('user').setDescription('Viewer username').setRequired(true))
+    .addStringOption((o) => o.setName('color').setDescription('Gradient name or #hex to revoke — omit to revoke ALL of theirs')))
+  .addSubcommand((s) => s.setName('list')
+    .setDescription('List granted colors — one viewer, or every holder')
+    .addStringOption((o) => o.setName('user').setDescription('Viewer username — omit to list every holder')));
+
+/** 'grad:sunset' → 'Sunset'; '#50C878' stays a hex — for reply text. */
+function _grantLabel(value) {
+  const named = _gradientsByKey.get(value.slice(GRAD_PREFIX.length));
+  return named ? named.title : value;
+}
+
+async function handleInteraction(interaction) {
+  if (interaction.commandName !== 'grantcolor') return false;
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const sub      = interaction.options.getSubcommand();
+  const user     = interaction.options.getString('user');
+  const colorArg = interaction.options.getString('color');
+
+  // ── add ─────────────────────────────────────────────────────────────────
+  if (sub === 'add') {
+    if (!user) { await interaction.editReply('⚠️ No username provided.'); return true; }
+    if (!colorArg) {
+      await interaction.editReply('⚠️ No color provided — a gradient name (sunset, aurora, …) or #hex.');
+      return true;
+    }
+    if (!setGrantedColor(user, colorArg)) {
+      await interaction.editReply(`❌ Unknown color "${_safeSlice(colorArg.trim(), 30)}" — use a gradient name (${getGradients().map((g) => g.name).join(', ')}) or #hex.`);
+      return true;
+    }
+    const held = getGrants(user);
+    log.info(`[user-colors] /grantcolor add user=${user} color=${colorArg} by ${interaction.user?.tag ?? 'dashboard'}`);
+    await interaction.editReply(
+      `✅ Granted ${_grantLabel(held[held.length - 1])} to ${user} — it shows up in their !color menu ` +
+      `(they hold ${held.length} grant${held.length === 1 ? '' : 's'} now).`);
+    return true;
+  }
+
+  // ── remove ──────────────────────────────────────────────────────────────
+  if (sub === 'remove') {
+    if (!user) { await interaction.editReply('⚠️ No username provided.'); return true; }
+    if (!clearGrantedColor(user, colorArg ?? undefined)) {
+      await interaction.editReply(colorArg
+        ? `⚠️ ${user} does not hold "${_safeSlice(colorArg.trim(), 30)}".`
+        : `⚠️ ${user} holds no granted colors.`);
+      return true;
+    }
+    const left = getGrants(user).length;
+    log.info(`[user-colors] /grantcolor remove user=${user} color=${colorArg ?? '(all)'} by ${interaction.user?.tag ?? 'dashboard'}`);
+    await interaction.editReply(colorArg
+      ? `✅ Revoked ${colorArg} from ${user} — ${left} grant${left === 1 ? '' : 's'} left.`
+      : `✅ Revoked all granted colors from ${user}.`);
+    return true;
+  }
+
+  // ── list ────────────────────────────────────────────────────────────────
+  if (user) {
+    const grants = getGrants(user);
+    await interaction.editReply(grants.length
+      ? `🎨 ${user}: ${grants.map((g) => `${_grantLabel(g)} (${g})`).join(', ')} — wear with !color <name>`
+      : `${user} holds no granted colors.`);
+    return true;
+  }
+  const rows = listGrantedColors();
+  if (!rows.length) {
+    await interaction.editReply('No colors granted yet — /grantcolor add <user> <color> to gift one.');
+    return true;
+  }
+  const lines = rows.map((r) => `${r.username}: ${r.title}`);
+  await interaction.editReply(
+    `🎨 Granted colors (${rows.length}):\n${lines.slice(0, 25).join('\n')}` +
+    (rows.length > 25 ? `\n…+${rows.length - 25} more` : ''));
+  return true;
 }
 
 // ─── Exports ──────────────────────────────────────────────────────────────────
@@ -668,14 +834,19 @@ module.exports = {
   resolveColor,
   getPalette,
 
-  // Gradient colors (broadcaster-granted via the plugin map)
+  // Gradient colors (broadcaster-granted via /grantcolor)
   setGrantedColor,
   clearGrantedColor,
-  getGrant,
+  getGrants,
   getGradients,
   listGrantedColors,
   isGradientColor,
   gradientCss,
+
+  // /grantcolor — Discord + dashboard "/" command panel (issue #60b)
+  commands: [commandGrantColor],
+  handleInteraction,
+
   _resetForTest,
 };
 
