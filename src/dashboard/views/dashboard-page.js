@@ -4400,6 +4400,26 @@ ${collisionBrowserJs()}
         if (/^(user|username|target|viewer|person|chatter)s?$/i.test(opt.name)) {
           attachChatterAC(input);
         }
+
+        // ── Issue #60c: color options autofill the gradient catalog ──
+        // /grantcolor's color field gets a native datalist of the ten named
+        // gradients (browser dropdown, click or arrow-keys to fill — the
+        // "color tab gets autofilled" ask) while staying FREE-FORM: a custom
+        // #hex grant is still typed by hand, so this is a datalist rather
+        // than the choices-select above, which would hard-lock the value.
+        // GRADIENT_TABLE is the same baked catalog the chat column projects.
+        if (/^(color|gradient)s?$/i.test(opt.name) && Object.keys(GRADIENT_TABLE).length) {
+          const dl = document.createElement('datalist');
+          dl.id = 'cmd-datalist-' + opt.name;
+          for (const gradName of Object.keys(GRADIENT_TABLE)) {
+            const o = document.createElement('option');
+            o.value = gradName;
+            dl.appendChild(o);
+          }
+          wrap.appendChild(dl);
+          input.setAttribute('list', dl.id);
+          input.placeholder = opt.required ? 'sunset, aurora… or #hex' : 'optional — sunset, aurora… or #hex';
+        }
       }
       input.id = 'cmd-opt-' + opt.name;
       wrap.appendChild(input);

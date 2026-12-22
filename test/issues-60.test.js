@@ -22,7 +22,8 @@
  * (Discord + the dashboard "/" command panel — the same handleInteraction
  * the core dispatcher routes both through), a viewer can hold UNLIMITED
  * grants (colors.json `grants` array), and revoking is surgical: one grant
- * or all of them.
+ * or all of them. #60c: the panel's color field autofills the gradient
+ * catalog (native datalist) while staying free-form for custom #hex.
  *
  * Run: node test/issues-60.test.js
  */
@@ -347,6 +348,24 @@ test('the /grantcolor command registers through the plugin pipeline', () => {
   (async () => {
     assert.strictEqual(await colors.handleInteraction(outsider), false, 'not claimed');
   })();
+  colors._resetForTest();
+});
+
+test('the "/" command panel autofills the color field (#60c)', () => {
+  const { colors } = loadWithReplies();
+  const { buildDashboardPage } = require('../src/dashboard/views/dashboard-page');
+  const page = buildDashboardPage();
+  // The color option renders a native datalist fed by the baked gradient
+  // catalog (GRADIENT_TABLE) — click or arrow-keys fill the field, while the
+  // input stays free-form for custom #hex grants. The user option beside it
+  // already autocompletes live chatters (issue #43).
+  assert.ok(page.includes('cmd-datalist-'), 'color datalist wiring baked');
+  assert.ok(page.includes('/^(color|gradient)s?$/i'), 'color-option hook baked');
+  assert.ok(page.includes('sunset, aurora… or #hex'), 'placeholder hints hex is still allowed');
+  // The catalog feeding the datalist is present in the page.
+  const catalog = colors.getGradients().map((g) => g.name);
+  assert.ok(catalog.length >= 10 && page.includes(catalog[0]),
+    `gradient names baked (${catalog.length})`);
   colors._resetForTest();
 });
 

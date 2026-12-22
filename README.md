@@ -416,6 +416,12 @@ command AND in the dashboard's `/` command panel, moderator-gated like
   of them when the color is omitted.
 - `/grantcolor list [user]` — who holds what.
 
+In the dashboard's `/` command panel the **color field autofills** the ten
+gradient names as you type (a native browser datalist — click or arrow-keys
+to fill), and its placeholder reminds you that a custom `#RRGGBB` can still
+be typed by hand; the **user** field autocompletes live chatters like every
+username option.
+
 A holder's bare `!color` (or the `!colors` alias) shows the usual palette
 line plus a `🎁 Your granted colors:` line naming every gift with the exact
 spelling to type; `!color sunset` / `!color #50C878` / `!color 50c878` wears
