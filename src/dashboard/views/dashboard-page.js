@@ -2969,8 +2969,10 @@ ${collisionBrowserJs()}
     // colors stay streamer-controlled (never settable via chat).
     if (id === 'user-colors' && pmGraph.gradients) {
       html += '<div class="pmfs-d-sec"><div class="pmfs-d-sec-h">Gradient colors</div>';
-      html += '<div class="pmfs-d-grad-note">Gift-only animated name colors — not settable via !color.</div>';
-      // Grant row: username + gradient dropdown + gift button.
+      html += '<div class="pmfs-d-grad-note">Streamer-gifted colors — animated gradients or a custom #hex. Each grant lands in that viewer&#39;s !color menu (issue #60).</div>';
+      // Grant row: username + gradient dropdown + custom hex field + gift
+      // button. A non-empty hex field grants the SOLID color (#60); an empty
+      // one gifts the selected gradient.
       html += '<div class="pmfs-d-grad-grant">' +
         '<input type="text" id="pmfs-grad-user" placeholder="username" autocomplete="off">' +
         '<select id="pmfs-grad-pick">';
@@ -2978,21 +2980,27 @@ ${collisionBrowserJs()}
         html += '<option value="' + esc(g.name) + '">' + esc(g.title) + '</option>';
       }
       html += '</select>' +
+        '<input type="text" id="pmfs-grad-hex" placeholder="#hex" autocomplete="off" style="max-width:78px">' +
         '<button id="pmfs-grad-gift">Gift</button>' +
         '</div>';
-      // Live grant list (refreshed on every SSE graph update).
+      // Live grant list (refreshed on every SSE graph update). Gradient rows
+      // render through the clip+slide treatment; custom hex rows get a solid
+      // colored chip with the hex as the title.
       const granted = pmGraph.grantedColors ?? [];
       if (granted.length) {
         html += '<div class="pmfs-d-grad-list">';
         for (const gc of granted) {
-          const css = __pmGradCss('grad:' + gc.gradient);
-          html += '<div class="pmfs-d-grad-row"><span class="pmfs-d-grad-name" style="' + esc(css) + '">' +
-            esc(gc.username) + '</span><span class="pmfs-d-grad-title">' + esc(gc.title) + '</span>' +
-            '<button class="pmfs-d-grad-revoke" data-user="' + esc(gc.username) + '">✕</button></div>';
+          const nameCss = gc.hex
+            ? esc('color:' + gc.hex + ';text-shadow:none')
+            : esc(__pmGradCss('grad:' + gc.gradient)) ?? '';
+          const title = esc(gc.hex ? gc.hex + ' (custom)' : gc.title);
+          html += '<div class="pmfs-d-grad-row"><span class="pmfs-d-grad-name" style="' + nameCss + '">' +
+            esc(gc.username) + '</span><span class="pmfs-d-grad-title">' + title +
+            '</span><button class="pmfs-d-grad-revoke" data-user="' + esc(gc.username) + '">✕</button></div>';
         }
         html += '</div>';
       } else {
-        html += '<div class="pmfs-details-empty">No gradient colors granted yet.</div>';
+        html += '<div class="pmfs-details-empty">No granted colors yet.</div>';
       }
       html += '<div class="pmfs-d-grad-msg" id="pmfs-grad-msg"></div>';
       html += '</div>';
@@ -3009,17 +3017,23 @@ ${collisionBrowserJs()}
       const gift = document.getElementById('pmfs-grad-gift');
       gift.addEventListener('click', async () => {
         const username = document.getElementById('pmfs-grad-user').value.trim();
+        const hex      = document.getElementById('pmfs-grad-hex').value.trim();
         const gradient = document.getElementById('pmfs-grad-pick').value;
+        const usingHex = hex.length > 0; // hex field wins over the dropdown
         msg.className = 'pmfs-d-grad-msg'; msg.textContent = 'granting…';
         try {
           const resp = await fetch('/dashboard/action', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'grant-gradient', username, gradient }),
+            body: JSON.stringify(usingHex
+              ? { action: 'grant-color', username, color: hex }
+              : { action: 'grant-gradient', username, gradient }),
           });
           const result = await resp.json();
           if (!result.ok) throw new Error(result.error || 'grant failed');
           msg.className = 'pmfs-d-grad-msg pmfs-d-grad-ok';
-          msg.textContent = 'granted ✓ — their name renders with ' + gradient + ' now';
+          msg.textContent = usingHex
+            ? 'granted ✓ — it shows up in their !color menu now'
+            : 'granted ✓ — their name renders with ' + gradient + ' now';
         } catch (e) {
           msg.className = 'pmfs-d-grad-msg pmfs-d-grad-err'; msg.textContent = e.message;
         }

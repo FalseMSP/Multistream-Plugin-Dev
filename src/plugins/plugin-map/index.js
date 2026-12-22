@@ -303,6 +303,21 @@ function init() {
     return { ok: true, username: String(username).toLowerCase(), gradient };
   }, 'plugin-map');
 
+  // Solid hex color grants (issue #60): the panel's "#hex" field posts here.
+  // setGrantedColor accepts gradient names as well, so one action covers
+  // both gift flavours; the grant lands in the viewer's own !color listing.
+  // Body: { username, color } / { username }.
+  registerAction('grant-color', async (body) => {
+    const { username, color } = body ?? {};
+    if (!username || !color) return { ok: false, error: 'Missing username/color' };
+    const userColors = _tryRequireUserColors();
+    if (!userColors) return { ok: false, error: 'user-colors plugin unavailable' };
+    const ok = userColors.setGrantedColor(username, color);
+    if (!ok) return { ok: false, error: `Unknown color: ${color} — use a gradient name or #hex` };
+    _push();
+    return { ok: true, username: String(username).toLowerCase(), color };
+  }, 'plugin-map');
+
   registerAction('revoke-gradient', async (body) => {
     const { username } = body ?? {};
     if (!username) return { ok: false, error: 'Missing username' };

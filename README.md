@@ -398,6 +398,27 @@ Twitch-native colors exactly like `!color` picks, survive restarts, and a
 grant naming a since-renamed gradient degrades to a fresh default instead
 of rendering the literal string.
 
+### Color granting with a menu entry (issue #60)
+
+Granting a color now means more than forcing it onto someone — the grant
+**lands in the recipient's own `!color` listing**, and it works for custom
+**solid hex colors** too, not just gradients. Each `colors.json` entry
+carries the gift as `grant` (`grad:sunset` or `#50C878`); a holder's bare
+`!color` (or the new `!colors` alias) shows the usual palette line plus a
+second line — `🎁 Your granted color: … — !color <grant> to wear it` — with
+the exact spelling to type. Wearing it from the menu works for gradients
+(`!color sunset`) and hex (`!color #50C878`, `!color 50c878`), keeps source
+`'granted'` so the gift still outranks the Twitch-native default and stays
+on the plugin map's granted list, and a plain palette pick no longer erases
+the grant — the viewer can switch back to their gift any time. The panel's
+grant row (fullscreen map → `user-colors` → *Gradient colors*) grew a
+`#hex` field posting the new `grant-color` action; custom hex rows render
+as solid colored chips in the granted list. Revoke (✕) takes the gift back
+while leaving a palette pick the viewer made on their own untouched, and
+pre-#60 `colors.json` files migrate transparently — a legacy
+`{ color: 'grad:sunset', source: 'granted' }` entry gains its menu slot on
+load. One grant slot per viewer: gifting again replaces the previous grant.
+
 ### Twitch-native default colors (issue #48)
 
 Twitch viewers now **default to the color they set on Twitch**: the first
