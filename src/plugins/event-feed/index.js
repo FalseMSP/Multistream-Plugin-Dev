@@ -29,6 +29,7 @@ const TYPE_CONFIG = {
   subscribe:     { emoji: '🔔', color: '#ff0000', label: 'Subscribe'  },
   superchat:     { emoji: '💛', color: '#ffd700', label: 'Super Chat' },
   supersticker:  { emoji: '🏷️', color: '#ffb300', label: 'Super Sticker' },
+  gift:          { emoji: '🎁', color: '#ff8ff0', label: 'Gift'      },
   redeem:        { emoji: '🎯', color: '#00e676', label: 'Redeem'     },
   raid:          { emoji: '⚔️', color: '#ff9800', label: 'Raid'       },
   'watch-streak':{ emoji: '🔥', color: '#ff5722', label: 'Streak'     },
@@ -171,10 +172,13 @@ async function processMessage(msg) {
       _push('like', null);
       return { message: msg };
     }
-    if (msg.type === 'superchat' || msg.type === 'supersticker') {
+    if (msg.type === 'superchat' || msg.type === 'supersticker' || msg.type === 'gift') {
       // Paid fan-funding events (emitted by youtube.js from masterchat's
-      // addSuperChatItemAction / addSuperStickerItemAction).
-      const amount = formatYtAmount(msg.amount, msg.currency);
+      // addSuperChatItemAction / addSuperStickerItemAction / addGiftItemAction).
+      // Gifts (issue #63) show the jewel count next to the converted amount.
+      const amount = msg.type === 'gift' && msg.jewelCount
+        ? `${formatYtAmount(msg.amount, msg.currency) ?? ''} · ${msg.jewelCount} Jewels`.trim()
+        : formatYtAmount(msg.amount, msg.currency);
       _push(msg.type, msg.username ?? 'anonymous', amount);
       return { message: msg }; // leveling still needs the XP hook
     }

@@ -262,16 +262,16 @@ function _onDonation(ev) {
   });
 }
 
-// Super Chats / Super Stickers arrive as chat messages (gacha listens to
-// the same shape). Paid events are announcements — ALWAYS pass through.
+// Super Chats / Super Stickers / Gifts arrive as chat messages (gacha listens
+// to the same shape). Paid events are announcements — ALWAYS pass through.
 async function processMessage(msg) {
-  if (_enabled && (msg?.type === 'superchat' || msg?.type === 'supersticker')) {
+  if (_enabled && (msg?.type === 'superchat' || msg?.type === 'supersticker' || msg?.type === 'gift')) {
     const value = Number(msg.amount);
     if (Number.isFinite(value) && value > _usd) {
       const via = formatYtAmount(msg.amount, msg.currency ?? 'USD');
       _enqueue({
         user: msg.username ?? 'someone',
-        text: msg.message || `${msg.username ?? 'someone'} sent a ${msg.type === 'supersticker' ? 'Super Sticker' : 'Super Chat'} — thank you!`,
+        text: msg.message || `${msg.username ?? 'someone'} sent a ${msg.type === 'supersticker' ? 'Super Sticker' : msg.type === 'gift' ? 'Gift' : 'Super Chat'} — thank you!`,
         via,
       });
     }

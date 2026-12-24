@@ -314,7 +314,8 @@ async function processMessage(msg) {
   // the queue as type-stamped messages. Mark them `paid: true` so the
   // dashboard chat column + OBS overlay render the rainbow treatment, and
   // fall through — leveling grants donation XP downstream of us.
-  if (msg?.type === 'superchat' || msg?.type === 'supersticker') {
+  // Gifts (issue #63) get the same treatment — money moved for them too.
+  if (msg?.type === 'superchat' || msg?.type === 'supersticker' || msg?.type === 'gift') {
     return { message: { ...msg, paid: true } };
   }
 

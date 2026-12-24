@@ -200,6 +200,12 @@ function buildDonationEmbed(EmbedBuilder, donation) {
       }
       description = null;
       break;
+    case 'gift':
+      // YouTube Gift paid in Jewels (issue #63); `amount` is the USD value
+      // converted upstream (2 Jewels = 1 Ruby = $0.01).
+      title       = `🎁 ${username} sent a Gift${donation.giftName ? ` "${donation.giftName}"` : ''}${donation.jewelCount ? ` (${donation.jewelCount} Jewels)` : ''}!`;
+      description = message || null;
+      break;
     default:
       title       = `💰 ${username} (${type})`;
       description = null;

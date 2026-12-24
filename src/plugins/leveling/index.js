@@ -497,12 +497,14 @@ function onChatReady(chatReply) {
  * through untouched.
  */
 async function processMessage(msg) {
-  // ── YouTube paid events: super chat / super sticker (onMessage events) ─────
+  // ── YouTube paid events: super chat / super sticker / gift (onMessage) ────
   // Emitted by youtube.js (_ytPaidEvent) with a parsed `amount`; the string
   // parse in _superchatToXp stays as a defensive fallback for other emitters.
+  // Gifts (issue #63) arrive with the Jewels count already converted to USD
+  // (2 Jewels = 1 Ruby = $0.01), so the same XP_PER_CURRENCY_UNIT rate applies.
   // The event feeds render these; we grant the donation XP and pass the
   // message through untouched (no level stamp — this is not chat).
-  if (msg?.type === 'superchat' || msg?.type === 'supersticker') {
+  if (msg?.type === 'superchat' || msg?.type === 'supersticker' || msg?.type === 'gift') {
     _grantDonationXp(msg.platform, msg.type, msg.username, _superchatToXp(msg.amount));
     return { message: msg };
   }

@@ -140,14 +140,19 @@ async function main() {
     // paid:true) — here we make sure they RENDER in the chat column with a
     // readable line even when there's no text (stickers), and keep the
     // amount visible: "US$5.00 — <message>".
-    if (msg.type === 'superchat' || msg.type === 'supersticker') {
+    // Gifts (issue #63) render the same way with the jewel count appended,
+    // e.g. "🎁 Gift $0.10 (20 Jewels)".
+    if (msg.type === 'superchat' || msg.type === 'supersticker' || msg.type === 'gift') {
       const name    = msg.username ?? 'Someone';
       const fmt     = require('./src/queue').formatYtAmount;
       const amount  = fmt(msg.amount, msg.currency) ?? (msg.amount != null ? String(msg.amount) : '');
       const sticker = msg.type === 'supersticker' ? '🧧 Super Sticker' : '💰 Super Chat';
-      const line    = msg.message
-        ? `${sticker} ${amount} — ${msg.message}`
+      const header  = msg.type === 'gift'
+        ? `🎁 Gift${msg.giftName ? ` "${msg.giftName}"` : ''}${amount ? ` ${amount}` : ''}${msg.jewelCount ? ` (${msg.jewelCount} Jewels)` : ''}`
         : `${sticker} ${amount}`;
+      const line    = msg.message
+        ? `${header} — ${msg.message}`
+        : header;
       discord.sendChat({ platform: msg.platform, username: name, message: line });
       dashboard.pushChatMessage({
         platform: msg.platform,

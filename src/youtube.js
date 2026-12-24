@@ -283,15 +283,21 @@ async function _runFetchLane(laneId, videoId, session, queue, isFirstLane) {
         // bannedUsers → dashboard strikethrough + overlay purge.
         banWatch.handleAction(session, action, videoId);
 
-        // ── YouTube paid events: Super Chat + Super Sticker ────────────────
+        // ── YouTube paid events: Super Chat + Super Sticker + Gift ──────────
         // (see _ytPaidEvent below for the mapping and consumers)
         const paid = _ytPaidEvent(action);
         if (paid) {
           if (action.id && _isDuplicate(session, action.id)) continue;
           _cacheParticipant(session, paid.username, paid.channelId);
+          const label = paid.type === 'supersticker'
+            ? 'Super Sticker'
+            : paid.type === 'gift'
+              ? (paid.giftName ? `Gift "${paid.giftName}"` : 'Gift')
+              : 'Super Chat';
           log.info(
-            `[YouTube] ${paid.type === 'supersticker' ? 'Super Sticker' : 'Super Chat'}: ` +
-            `${paid.username ?? '<anonymous>'} ${formatYtAmount(paid.amount, paid.currency) ?? ''}`
+            `[YouTube] ${label}: ` +
+            `${paid.username ?? '<anonymous>'} ${formatYtAmount(paid.amount, paid.currency) ?? ''}` +
+            (paid.type === 'gift' && paid.jewelCount ? ` (${paid.jewelCount} Jewels)` : '')
           );
           queue.pushMessage({ platform: 'youtube', ...paid });
           continue;
@@ -387,12 +393,27 @@ function _stringifyRuns(runs) {
  * Stickers are a type of Super Chat message that displays an image"):
  *   • addSuperChatItemAction     → paid highlighted message  → type 'superchat'
  *   • addSuperStickerItemAction  → paid animated sticker    → type 'supersticker'
- * masterchat parses the renderer for us: `amount` is already a NUMBER (5, 2.5)
+ *   • addGiftItemAction          → paid "Gift" (Jewels)      → type 'gift'
+ * masterchat parses the renderers for us: `amount` is already a NUMBER (5, 2.5)
  * and `currency` an ISO code ('USD' — see masterchat's SYMBOL_TO_TLS_MAP).
  * Channel memberships (new member / milestone / gift purchase) are handled
  * separately in the lane loop as type:'subscribe'; gift REDEMPTION is ignored
  * there on purpose — the purchase action already pushed one 'subscribe' per
  * gift, so counting redemptions too would double-count members.
+ *
+ * Gifts (issue #63): masterchat ≥2.1 parses the giftMessageViewModel chat item
+ * (dropped as 'unknown' before) into addGiftItemAction with a `jewelCount`
+ * parsed from the display text ("sent Heart for 20 Jewels"). Jewels are
+ * YouTube's virtual currency for Gifts; the payout side is fixed by policy
+ * (YouTube "Virtual Items Program Policies"): every 2 Jewels redeemed = 1
+ * Ruby = $0.01 → 1 Jewel = $0.005. We convert to that USD value so gifts land
+ * in the SAME money pipeline as super chats (leveling XP, gacha threshold,
+ * TTS threshold, feeds, $recentDono) — 20 Jewels = $0.10, 17,000 Jewels
+ * (max combo) = $85.
+ *
+ * One gift ALSO produces an addGiftTickerAction carrying the same id — that
+ * arrives via a different action type and is ignored here on purpose, so each
+ * gift is counted exactly once (same dedupe contract as _isDuplicate on id).
  *
  * Emitted through queue.pushMessage like subscribe/like — NOT pushDonation —
  * so gacha's Twitch-only onDonation triggers never see them. Consumers:
@@ -404,6 +425,20 @@ function _stringifyRuns(runs) {
  * @param {object} action masterchat action from the fetch lane
  * @returns {object|null} event payload for queue.pushMessage, or null
  */
+const JEWELS_PER_RUBY = 2;      // YouTube Virtual Items policy: 2 Jewels = 1 Ruby
+const CENTS_PER_RUBY  = 1;       // …and 1 Ruby = $0.01
+
+/**
+ * USD value of a Jewels-count gift (YouTube Virtual Items Program Policies:
+ * "Every two Jewels redeemed for gifts will earn you one Ruby … we pay per
+ * Ruby, which is $0.01"). Returns null when jewelCount is absent/unparsed.
+ */
+function _jewelsToUsd(jewelCount) {
+  const jewels = Number(jewelCount);
+  if (!Number.isFinite(jewels) || jewels <= 0) return null;
+  return (jewels / JEWELS_PER_RUBY) * (CENTS_PER_RUBY / 100);
+}
+
 function _ytPaidEvent(action) {
   if (action?.type === 'addSuperChatItemAction') {
     return {
@@ -426,6 +461,25 @@ function _ytPaidEvent(action) {
       currency: action.currency,
       stickerUrl: action.stickerUrl || null,
       stickerText: action.stickerText || null,
+    };
+  }
+  if (action?.type === 'addGiftItemAction') {
+    // masterchat 2.1 parses the gift text ("sent Heart for 20 Jewels") into
+    // giftName / jewelCount / comboCount. jewelCount can be undefined when the
+    // locale/format misses (the regex is English-locale dependent) — the
+    // event still flows through with amount:null so feeds can show the gift;
+    // money math (XP/thresholds) treats a null amount as zero, never NaN.
+    return {
+      type: 'gift',
+      username: action.authorName ?? null,
+      channelId: null, // gift viewmodels carry no authorExternalChannelId
+      message: action.message || null, // raw text, e.g. "sent Heart for 20 Jewels"
+      giftName: action.giftName ?? null,
+      jewelCount: action.jewelCount ?? null,
+      comboCount: action.comboCount ?? null,
+      giftImageUrl: action.giftImageUrl || null,
+      amount: _jewelsToUsd(action.jewelCount),
+      currency: 'USD',
     };
   }
   return null;

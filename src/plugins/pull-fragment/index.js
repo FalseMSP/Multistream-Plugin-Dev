@@ -196,7 +196,11 @@ function init(context) {
 // ─── processMessage: !fragments self-check only ───────────────────────────────
 
 async function processMessage(msg) {
-  if (!/^!fragments$/i.test(msg.message.trim())) return { message: msg };
+  // Paid events (superchat/supersticker/gift) arrive with no chat text —
+  // the null-safe guard keeps the regex test from throwing (issues #29/#63).
+  if (typeof msg.message !== 'string' || !/^!fragments$/i.test(msg.message.trim())) {
+    return { message: msg };
+  }
 
   const count     = _getCount(msg.username);
   const remaining = FRAGMENTS_NEEDED - count;

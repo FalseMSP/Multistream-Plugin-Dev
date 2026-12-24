@@ -116,6 +116,7 @@ dashboard.registerWidget('stream-events', {
       like:      '#ff9f43',
       superchat: '#ffd700',
       supersticker: '#ffb300',
+      gift:     '#ff8ff0',
       raid:          '#ff9800',
       'watch-streak': '#ff5722',
     };
@@ -131,6 +132,7 @@ dashboard.registerWidget('stream-events', {
       like:      '👍',
       superchat: '💛',
       supersticker: '🏷️',
+      gift:     '🎁',
       raid:          '⚔️',
       'watch-streak': '🔥',
     };
@@ -274,6 +276,17 @@ function init(context) {
         _push({ type, platform, username, ts: _ts(),
           label: `super sticker${amountStr ? ` (${amountStr})` : ''}`,
           detail: message || null });
+        return;
+      }
+      if (type === 'gift') {
+        // YouTube Gift (issue #63): paid in Jewels; amount is the USD value
+        // youtube.js converts (2 Jewels = 1 Ruby = $0.01). Show both the
+        // jewel count and the converted money so the feed reads at a glance.
+        const amountStr = formatYtAmount(amount, currency);
+        const jewels   = msg.jewelCount ? ` · ${msg.jewelCount} Jewels` : '';
+        _push({ type, platform, username, ts: _ts(),
+          label: `gift${amountStr ? ` (${amountStr}${jewels})` : ''}`,
+          detail: msg.giftName || message || null });
         return;
       }
       // Not a special YouTube event type — let it pass through for chat mirroring

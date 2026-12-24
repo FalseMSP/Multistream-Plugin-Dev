@@ -111,6 +111,9 @@ function _dispatch(handlers, payload, label) {
  * Push a chat message from a platform into the queue.
  * Runs the message through the plugin pipeline first — suppressed messages
  * are dropped here and never reach any consumer (Discord, overlay, etc.).
+ * YouTube paid events ride this same lane as type-stamped messages
+ * (type 'superchat' | 'supersticker' | 'gift' — see youtube.js _ytPaidEvent)
+ * alongside ordinary chat (type 'chat').
  * @param {{ platform: 'twitch'|'youtube', username: string, message: string }} msg
  */
 async function pushMessage(msg) {

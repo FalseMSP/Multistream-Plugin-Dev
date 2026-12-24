@@ -327,24 +327,26 @@ function _builtinPoll() {
 // listener per consumer, this module exposes noteDonation()/noteSub() and
 // index.js wires ONE queue.onDonation call (owner-tagged 'core'), keeping
 // the plugin map's edge model intact. Donation-type mapping follows the
-// queue's documented shape: 'bits' | 'sub' | 'resub' | 'subgift' for Twitch
-// and 'subscribe' | 'superchat' | 'supersticker' | 'like' for YouTube —
-// subs are everything that means "someone joined/renewed membership",
-// donations are everything that means "money or bits moved".
+// Donation-type mapping follows the queue's documented shape: 'bits' |
+// 'sub' | 'resub' | 'subgift' for Twitch and 'subscribe' | 'superchat' |
+// 'supersticker' | 'gift' | 'like' for YouTube — subs are everything that
+// means "someone joined/renewed membership", donations are everything that
+// means "money or bits moved".
 
 /** @type {{ username, platform, text } | null} last donation snapshot */
 let _recentDono = null;
 /** @type {{ username, platform, text } | null} last sub snapshot */
 let _recentSub  = null;
 
-const _DONO_TYPES = new Set(['bits', 'superchat', 'supersticker']);
+const _DONO_TYPES = new Set(['bits', 'superchat', 'supersticker', 'gift']);
 const _SUB_TYPES  = new Set(['sub', 'resub', 'subgift', 'subscribe']);
 
 function _moneyLabel(d) {
   switch (d.type) {
     case 'bits':            return `${d.amount ?? '?'} bits`;
     case 'superchat':
-    case 'supersticker':    return `$${Number(d.amount ?? 0).toFixed(2)}`;
+    case 'supersticker':
+    case 'gift':            return `$${Number(d.amount ?? 0).toFixed(2)}`;
     default:                return '';
   }
 }

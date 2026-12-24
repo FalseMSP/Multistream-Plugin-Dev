@@ -449,17 +449,19 @@ function init(context) {
 async function processMessage(msg) {
   // ── YouTube Super Chat ≥ Power-up price → 1 premium pull (issue #40) ──────
   // YouTube's paid events flow through the chat pipeline as
-  // type:'superchat'/'supersticker' with a parsed { amount, currency }.
+  // type:'superchat'/'supersticker'/'gift' with a parsed { amount, currency }.
   // The threshold comes from gacha-shared/powerup-price: whatever the
   // Twitch "Gacha Pull" Power-up really costs (per-pull bits observed from
   // live redemptions × the $0.01/bit streamer payout; 160 bits → $1.60
   // until Twitch reports otherwise). A super chat at or above that pays
   // at least as much as the Power-up, so it earns the same premium pull.
+  // Gifts (issue #63) arrive with Jewels already converted to USD by
+  // youtube.js (2 Jewels = 1 Ruby = $0.01) — same threshold comparison.
   // Non-USD currencies compare on the amount as-is (one currency unit is
   // treated as one dollar — the bot's own XP math already makes that
   // simplification for super chats; EUR/GBP super chats sit within cents
   // of USD at these amounts).
-  if (msg?.type === 'superchat' || msg?.type === 'supersticker') {
+  if (msg?.type === 'superchat' || msg?.type === 'supersticker' || msg?.type === 'gift') {
     const value = parseFloat(String(msg.amount ?? '').replace(/[^0-9.]/g, ''));
     // Evaluated per-event so a re-observed Power-up price takes effect
     // immediately, no restart.

@@ -1780,11 +1780,13 @@ ${collisionBrowserJs()}
     follow: '#9147ff', sub: '#00b5ad', resub: '#00b5ad', subgift: '#f2711c',
     redeem: '#fbbd08', bits: '#00d4aa',
     subscribe: '#ff0000', video: '#ff6b6b', like: '#ff9f43', superchat: '#ffd700',
+    supersticker: '#ffb300', gift: '#ff8ff0',
     raid: '#ff9800', 'watch-streak': '#ff5722',
   };
   const EVENT_ICONS = {
     follow: '👤', sub: '⭐', resub: '🔁', subgift: '🎁', redeem: '🏆', bits: '💎',
     subscribe: '📺', video: '🎬', like: '👍', superchat: '💛',
+    supersticker: '🏷️', gift: '🎁',
     raid: '⚔️', 'watch-streak': '🔥',
   };
 

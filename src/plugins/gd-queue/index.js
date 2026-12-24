@@ -1171,6 +1171,11 @@ twitchExt.registerFeed({
 // ── processMessage ────────────────────────────────────────────────────────
 
 async function processMessage(msg) {
+  // YouTube paid events (superchat/supersticker/gift) ride the message lane
+  // with no chat text — nothing to parse. Passing them through silently
+  // keeps the queue clean of "Cannot read properties of null (reading
+  // 'trim')" noise (issues #29/#63).
+  if (typeof msg.message !== 'string') return { message: msg };
   const text = msg.message.trim();
 
   // !q (no args) / !p — show the calling user's own position in the queue
